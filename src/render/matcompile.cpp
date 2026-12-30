@@ -7,6 +7,8 @@
 #include <glslang/Public/ResourceLimits.h>
 #include <SPIRV/GlslangToSpv.h>
 #include <spirv-tools/optimizer.hpp>
+#include <algorithm>
+#include <functional>
 #include <mutex>
 #include <map>
 #include <set>
@@ -38,6 +40,30 @@ static void keepCalls(std::vector<uint32_t>& w, bool mark) {
     }
 }
 
+#ifdef __APPLE__
+// Local variables of functions start as zero at every call: fresh_locals() of tools/shaderbuild/spvbuild.py, which says why.
+static void freshLocals(std::vector<uint32_t>& w) {
+    std::map<uint32_t, std::pair<uint32_t, std::vector<uint32_t>>> types; std::map<uint32_t, uint32_t> consts, pointee, null; std::set<uint32_t> entry; uint32_t bound = w[3]; size_t first = 0; bool inside = false; std::vector<uint32_t> body, out(w.begin(), w.begin() + 5);
+    const std::function<bool(uint32_t)> plain = [&](uint32_t t) { // no opaque types, no addresses, no large arrays
+        const auto it = types.find(t); if (it == types.end()) return false; const auto& [op, a] = it->second;
+        if (op == 28) return consts.count(a[1]) && consts[a[1]] <= 8 && plain(a[0]); // array
+        return op != 30 || std::all_of(a.begin(), a.end(), plain);                   // struct
+    };
+    for (size_t i = 5; i < w.size() && (w[i] >> 16); i += w[i] >> 16) {
+        const uint32_t n = w[i] >> 16, op = w[i] & 0xffffu, *a = &w[i + 1];
+        if (op == 15) entry.insert(a[1]);                                                                            // OpEntryPoint
+        if ((op >= 20 && op <= 24) || op == 28 || op == 30) types[a[0]] = {op, std::vector<uint32_t>(a + 1, a + n - 1)}; // bool int float vector matrix array struct
+        if (op == 43) consts[a[1]] = a[2];                                                                           // OpConstant
+        if (op == 32) pointee[a[0]] = a[2];                                                                          // OpTypePointer
+        if (op == 54) { inside = !entry.count(a[1]); if (!first) first = i; }                                        // OpFunction
+        std::vector<uint32_t>& to = first ? body : out; const size_t at = to.size(); to.insert(to.end(), w.begin() + i, w.begin() + i + n);
+        if (op == 59 && inside && n == 4 && plain(pointee[a[0]])) { uint32_t& z = null[pointee[a[0]]]; if (!z) z = bound++; to[at] = 5u << 16 | 59u; to.push_back(z); } // OpVariable without a start value
+    }
+    for (auto [t, z] : null) out.insert(out.end(), {3u << 16 | 46u, t, z}); // OpConstantNull
+    out[3] = bound; out.insert(out.end(), body.begin(), body.end()); w = std::move(out);
+}
+#endif
+
 bool compileGlsl(const std::string& glsl, std::vector<uint32_t>& out, std::string& why) {
     static std::once_flag once; std::call_once(once, [] { glslang::InitializeProcess(); }); // never finalised: compiles may run until the process ends
     std::vector<uint32_t> w;
@@ -52,11 +78,16 @@ bool compileGlsl(const std::string& glsl, std::vector<uint32_t>& out, std::strin
         glslang::SpvOptions so; so.disableOptimizer = true; so.validate = false; spv::SpvBuildLogger log; glslang::GlslangToSpv(*pr.getIntermediate(EShLangCompute), w, &log, &so);
         if (w.empty()) { why = "glslang: no SPIR-V " + log.getAllMessages(); return false; }
     }
-    keepCalls(w, true);
-    spvtools::Optimizer opt(SPV_ENV_VULKAN_1_3); std::string msg;
-    opt.SetMessageConsumer([&](spv_message_level_t l, const char*, const spv_position_t&, const char* m) { if (l <= SPV_MSG_ERROR && msg.size() < 4096) msg += std::string(m) + "\n"; });
-    opt.RegisterPerformancePasses(); std::vector<uint32_t> res;
+    spvtools::Optimizer opt(SPV_ENV_VULKAN_1_3); std::string msg; std::vector<uint32_t> res;
+    const auto errors = [&](spv_message_level_t l, const char*, const spv_position_t&, const char* m) { if (l <= SPV_MSG_ERROR && msg.size() < 4096) msg += std::string(m) + "\n"; };
     spvtools::ValidatorOptions vo; vo.SetScalarBlockLayout(true); // buffer_reference blocks are `scalar` (as glslc -O validates them)
+#ifdef __APPLE__
+    spvtools::Optimizer pre(SPV_ENV_VULKAN_1_3); pre.SetMessageConsumer(errors); pre.RegisterPass(spvtools::CreateWrapOpKillPass()).RegisterPass(spvtools::CreateDeadBranchElimPass()).RegisterPass(spvtools::CreateMergeReturnPass());
+    if (!pre.Run(w.data(), w.size(), &res, vo, false)) { why = "SPIR-V optimiser: " + msg; return false; }
+    freshLocals(res); w.swap(res); res.clear();
+#endif
+    keepCalls(w, true);
+    opt.SetMessageConsumer(errors); opt.RegisterPerformancePasses();
     if (!opt.Run(w.data(), w.size(), &res, vo, false)) { why = "SPIR-V optimiser: " + msg; return false; }
     keepCalls(res, false); out = std::move(res); return true;
 }
