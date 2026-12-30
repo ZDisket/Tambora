@@ -9,6 +9,11 @@
 #include "core/win_paths.h"
 #else
 #include <dlfcn.h>
+#ifdef __APPLE__
+#define NRD_FILE "libNRD.dylib"
+#else
+#define NRD_FILE "libNRD.so"
+#endif
 #endif
 
 namespace tb {
@@ -29,7 +34,7 @@ Api load(bool quads) {
         variant(); lib = (void*)LoadLibraryW(win::wide(path).c_str()); auto sym = [&](const char* n) { return (void*)GetProcAddress((HMODULE)lib, n); };
 #else
         if (const char* e = std::getenv("TAMBORA_NRD")) path = e;
-        if (path.empty()) { Dl_info i{}; if (dladdr((void*)&makeNrd, &i) && i.dli_fname) { path = i.dli_fname; path = path.substr(0, path.find_last_of('/') + 1) + "libNRD.so"; } }
+        if (path.empty()) { Dl_info i{}; if (dladdr((void*)&makeNrd, &i) && i.dli_fname) { path = i.dli_fname; path = path.substr(0, path.find_last_of('/') + 1) + NRD_FILE; } }
         variant(); lib = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL); auto sym = [&](const char* n) { return dlsym(lib, n); };
 #endif
         if (!lib) { a.error = "no NRD library at " + path; return a; }

@@ -11,6 +11,15 @@
 #include "core/win_paths.h"
 #else
 #include <dlfcn.h>
+#ifdef __APPLE__
+#define RTLD_DEEPBIND 0 // every library keeps to its own symbols here (two-level namespace)
+#endif
+#endif
+#ifdef __APPLE__
+// Open Image Denoise 3 looks for Vulkan by itself. Here it would find nothing, as the driver lies beside this library, or a loader that knows nothing of our device.
+// So OIDN_VULKAN_LIBRARY names this library, and it gets the entry that Gpu uses (findVulkan). CMakeLists.txt gives volk's pointer of that name another one
+extern "C" __attribute__((visibility("default"))) PFN_vkVoidFunction tbVulkanEntry(VkInstance i, const char* name) __asm("_vkGetInstanceProcAddr");
+PFN_vkVoidFunction tbVulkanEntry(VkInstance i, const char* name) { return vkGetInstanceProcAddr(i, name); }
 #endif
 namespace tb {
 namespace {
@@ -27,8 +36,13 @@ Api load() { // TAMBORA_OIDN3: file to use ; otherwise oidn3/ beside our own lib
     path = win::environment(L"TAMBORA_OIDN3"); if (path.empty()) path = win::moduleDirectory() + "oidn3\\OpenImageDenoise3.dll";
     void* l = (void*)LoadLibraryExW(win::wide(path).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH); auto sym = [&](const char* n) { return (void*)GetProcAddress((HMODULE)l, n); };
 #else
+#ifdef __APPLE__
+    const char* name = "oidn3/libOpenImageDenoise3.dylib"; if (Dl_info i{}; dladdr((void*)&load, &i) && i.dli_fname) setenv("OIDN_VULKAN_LIBRARY", i.dli_fname, 1);
+#else
+    const char* name = "oidn3/libOpenImageDenoise3.so";
+#endif
     if (const char* e = std::getenv("TAMBORA_OIDN3")) path = e;
-    else { Dl_info i{}; if (dladdr((void*)&load, &i) && i.dli_fname) { path = i.dli_fname; path = path.substr(0, path.find_last_of('/') + 1); } path += "oidn3/libOpenImageDenoise3.so"; }
+    else { Dl_info i{}; if (dladdr((void*)&load, &i) && i.dli_fname) { path = i.dli_fname; path = path.substr(0, path.find_last_of('/') + 1); } path += name; }
     void* l = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND); auto sym = [&](const char* n) { return dlsym(l, n); };
 #endif
     if (!l) { a.error = "no Open Image Denoise 3 at " + path; return a; }
