@@ -5,19 +5,17 @@
 // next[256]; p[1] out: the arguments of dispatch d at 12 d (at most 25: kMatParts and the interpreter), its table at 512 + 4096 d: pixels,
 // runs, then per run its first sorted index and the pixels before it in this dispatch (lib/path.glsl partIndex looks the thread up there).
 // u[0] 1: the dispatches are wide (32 threads per entry of a short queue, pt_shade.comp)
-#extension GL_KHR_shader_subgroup_basic : require
-#extension GL_KHR_shader_subgroup_arithmetic : require
 #include "lib/path.glsl"
 layout(local_size_x = 256) in; // a workgroup per dispatch
-shared uint part[32]; // per subgroup (8 of 32 threads; more of smaller ones)
+shared uint part[256]; // pixels of each run. No subgroup operations: which threads form a subgroup, and how large it is, differs between drivers
 void main() {
     const uint d = gl_WorkGroupID.x, j = gl_LocalInvocationIndex; if (d >= U32(pc.p[0]).v) return;
     const uint64_t L = pc.p[0] + 4ul + 1028ul * d, N = pc.p[6] + 1024ul, T = pc.p[1] + 512ul + 4096ul * d;
     const uint all = U32(pc.p[3] + 4ul * CNT_CUR).v, n = U32(L).v; const bool packed = all <= (1u << 24); // the sort's scatter leaves next[] at the first index of each key, else at the end
     uint a = 0u, c = 0u;
     if (j < n) { const uint k = U32(L + 4ul + 8ul * j).v, e = U32(L + 8ul + 8ul * j).v; a = packed ? U32(N + 4ul * k).v : (k == 0u ? 0u : U32(N + 4ul * (k - 1u)).v); c = (packed ? (e == 255u ? all : U32(N + 4ul * (e + 1u)).v) : U32(N + 4ul * e).v) - a; }
-    const uint w = j / gl_SubgroupSize, in_ = subgroupExclusiveAdd(c), tot = subgroupAdd(c); if (subgroupElect()) part[w] = tot; barrier();
-    uint before = 0u, sum = 0u; for (uint x = 0u; x < (256u + gl_SubgroupSize - 1u) / gl_SubgroupSize; x++) { if (x < w) before += part[x]; sum += part[x]; }
-    if (j < n) { RwU32(T + 8ul + 8ul * j).v = a; RwU32(T + 12ul + 8ul * j).v = before + in_; }
+    part[j] = c; barrier();
+    uint before = 0u, sum = 0u; for (uint x = 0u; x < 256u; x++) { if (x < j) before += part[x]; sum += part[x]; }
+    if (j < n) { RwU32(T + 8ul + 8ul * j).v = a; RwU32(T + 12ul + 8ul * j).v = before; }
     if (j == 0u) { RwU32(T).v = sum; RwU32(T + 4ul).v = n; const uint g = ((pc.u[0] != 0u ? wideThreads(sum) : sum) + 63u) / 64u; const uint64_t A = pc.p[1] + 12ul * d; RwU32(A).v = min(g, 1024u); RwU32(A + 4ul).v = g == 0u ? 0u : (g + 1023u) / 1024u; RwU32(A + 8ul).v = 1u; } // as rt_args.comp
 }
