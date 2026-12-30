@@ -14,10 +14,12 @@
 #include "graph.h"
 #include "shared/types.h"
 #include <algorithm>
+#include <cctype>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -142,16 +144,21 @@ void Gpu::createDevice(const Options& o) {
     auto exts = [&](VkPhysicalDevice p) { uint32_t k = 0; vkEnumerateDeviceExtensionProperties(p, nullptr, &k, nullptr);
         std::vector<VkExtensionProperties> e(k); vkEnumerateDeviceExtensionProperties(p, nullptr, &k, e.data()); return e; };
     int best = -1; double bestScore = -1;
+    // TAMBORA_DEVICE picks the card when the caller leaves it open: its number in the order of the driver, or a part of its name. "3070" is a name unless there are that many cards
+    const char* v = o.device < 0 ? std::getenv("TAMBORA_DEVICE") : nullptr; const std::string want = v ? v : ""; int number = o.device; std::string found;
+    if (!want.empty() && want.size() < 10 && std::all_of(want.begin(), want.end(), [](unsigned char c) { return std::isdigit(c); }) && std::stoul(want) < n) number = std::stoi(want);
+    auto named = [&](std::string_view name) { return std::search(name.begin(), name.end(), want.begin(), want.end(), [](unsigned char x, unsigned char y) { return std::tolower(x) == std::tolower(y); }) != name.end(); };
     for (uint32_t i = 0; i < n; i++) {
-        VkPhysicalDeviceProperties p; vkGetPhysicalDeviceProperties(pds[i], &p);
-        if (p.apiVersion < VK_API_VERSION_1_3) continue;
+        VkPhysicalDeviceProperties p; vkGetPhysicalDeviceProperties(pds[i], &p); found += (i ? ", " : "") + std::to_string(i) + " = " + p.deviceName;
+        if (p.apiVersion < VK_API_VERSION_1_3 || (number < 0 && !want.empty() && !named(p.deviceName))) continue;
         VkPhysicalDeviceMemoryProperties m; vkGetPhysicalDeviceMemoryProperties(pds[i], &m);
         double vram = 0; for (uint32_t h = 0; h < m.memoryHeapCount; h++) if (m.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) vram = std::max(vram, (double)m.memoryHeaps[h].size);
         auto e = exts(pds[i]);
         double s = vram / 1e12 + (hasExt(e, "VK_KHR_ray_query") && hasExt(e, "VK_KHR_acceleration_structure") ? 100 : 0) +
                    (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 10 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 5 : 0);
-        if (o.device >= 0 ? (int)i == o.device : s > bestScore) { best = (int)i; bestScore = s; }
+        if (number >= 0 ? (int)i == number : s > bestScore) { best = (int)i; bestScore = s; }
     }
+    if (best < 0 && !want.empty()) throw Error(Err::BadArgument, "TAMBORA_DEVICE=" + want + " fits no graphics card with Vulkan 1.3. Found: " + found);
     if (best < 0) throw Error(Err::NoDevice, "no GPU with Vulkan 1.3 support found");
     phys = pds[best];
     vkGetPhysicalDeviceProperties(phys, &props);

@@ -138,6 +138,16 @@ Graphics built into the processor will be slow. For older cards, such as GeForce
 
 Press **F12** for a picture, or switch the viewport to **Rendered**. The first render of a scene prepares its shaders and takes longer.
 
+### More than one graphics card
+
+Tambora takes the ray tracing card with the most memory. To choose another one, set the variable `TAMBORA_DEVICE` before you start Blender, to a part of the card's name or to its number (0, 1, ...).
+To render an animation on two cards, start one Blender for each and give each its own frames:
+
+```sh
+TAMBORA_DEVICE=3090 blender -b scene.blend -s 1 -e 250 -j 2 -a
+TAMBORA_DEVICE=3060 blender -b scene.blend -s 2 -e 250 -j 2 -a
+```
+
 ### Which quality should I pick?
 
 | | Good for |
