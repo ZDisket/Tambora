@@ -12,6 +12,10 @@ def register_cycle():
         tambora.register(); n = sum('TAMBORA' in getattr(p, 'COMPAT_ENGINES', ()) for p in bpy.types.Panel.__subclasses__()); ok = hasattr(bpy.types.Scene, 'tambora') and 'TAMBORA' in [getattr(c, 'bl_idname', '') for c in bpy.types.RenderEngine.__subclasses__()]
         tambora.unregister(); after = {p.__name__: set(p.COMPAT_ENGINES) for p in bpy.types.Panel.__subclasses__() if hasattr(p, 'COMPAT_ENGINES')}
         check(f'register/unregister pass {k + 1}', ok and n > 60 and not hasattr(bpy.types.Scene, 'tambora') and after == before, f'{n} panels enabled')
+    # issue 3 on GitHub: Blender builds with Python 3.14 have no __annotations__ in the body of a class
+    import ast, glob, typing; src = os.path.dirname(properties.__file__); hints = typing.get_type_hints(properties.TamboraSceneSettings)
+    bad = [f'{os.path.basename(f)}:{n.lineno}' for f in glob.glob(src + '/*.py') for c in ast.walk(ast.parse(open(f, encoding='utf-8').read())) if isinstance(c, ast.ClassDef) for n in ast.walk(c) if isinstance(n, ast.Name) and n.id == '__annotations__']
+    lost = [q + k for k in properties.KNOBS for q in ('', 'preview_') if q + k not in hints]; check('settings load with Python 3.14 as well', not bad and not lost, bad + lost or f'{len(hints)} settings')
     tambora.register()
     import cycles.ui as cu
     from types import SimpleNamespace as NS

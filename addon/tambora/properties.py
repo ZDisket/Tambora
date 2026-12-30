@@ -72,7 +72,11 @@ def _knobs(ns, prefix):
     for k, (label, items) in KNOBS.items(): ns[prefix + k] = EnumProperty(name=label, items=(VIEW_DENOISER if prefix and k == 'denoiser' else AUTO, *(i for i in items if prefix or k != 'denoiser' or i[0] in RENDER_DENOISERS)), default='AUTO')
 
 
-class TamboraSceneSettings(bpy.types.PropertyGroup):
+# A base class of its own: from Python 3.14 on, which some Linux distributions build Blender with, the body of a class has no __annotations__ to add to
+_Knobs = type('_Knobs', (), {'__annotations__': {}, '__module__': __name__}); _knobs(_Knobs.__annotations__, ''); _knobs(_Knobs.__annotations__, 'preview_')
+
+
+class TamboraSceneSettings(_Knobs, bpy.types.PropertyGroup):
     tier: EnumProperty(name='Quality', description='Quality tier of final renders', items=TIERS, default='FULL')
     preview_tier: EnumProperty(name='Quality', description='Quality tier of the 3D viewport', items=TIERS, default='HYBRID')
     show_path_tiers: BoolProperty(name='Show Path Traced Tiers', default=False, description='Also offer Reference (slow) and Path Preview in the Quality menus. They follow every light path as Cycles does: for comparisons, not for everyday renders')
@@ -130,7 +134,6 @@ class TamboraSceneSettings(bpy.types.PropertyGroup):
     reuse_assets: BoolProperty(name='Reuse Meshes and Textures', default=True, description='Meshes and textures stay in video memory after a final render, and the next one uploads only what is different. Uses at most half of the video memory, and frees it after five minutes or when another file is opened')
     validation: BoolProperty(name='Vulkan Validation', default=False, description='Run with validation layers (slow, for debugging)')
     force_no_rt: BoolProperty(name='Disable Ray Tracing', default=False, description='Behave as on a GPU without ray tracing')
-    _knobs(__annotations__, ''); _knobs(__annotations__, 'preview_')
 
 
 def knob(t, name, preview):
