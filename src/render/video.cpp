@@ -1,6 +1,7 @@
 #include "render/video.h"
 #include <algorithm>
 #include <cmath>
+#ifndef __APPLE__ // there: video_apple.cpp
 #include <vk_video/vulkan_video_codec_h264std.h>
 #include <vk_video/vulkan_video_codec_h264std_encode.h>
 namespace tb {
@@ -24,16 +25,33 @@ void imageBarrier(VkCommandBuffer c, VkImage im, uint32_t layers, VkImageLayout 
     VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO}; d.imageMemoryBarrierCount = 1; d.pImageMemoryBarriers = &m; vkCmdPipelineBarrier2(c, &d);
 }
 } // namespace
+#else
+namespace tb {
+#endif
 
 Video::Video(Gpu& g, const tbVideoDesc& d, bool test) : g_(g), test_(test) {
     if (!d.width || !d.height || (d.width | d.height) & 1 || !d.fpsNum || !d.fpsDen) throw Error(Err::BadArgument, "a video needs an even size and a frame rate");
     if (!test && (!d.path || !*d.path || !d.table || d.tableSize < 2 || d.tableSize > 129 || !d.smallWidth || !d.smallHeight || d.smallWidth > d.width || d.smallHeight > d.height)) throw Error(Err::BadArgument, "a video needs a path, a table of colours and the size of the small picture");
     w = d.width; h = d.height; codedW = (w + 15) & ~15u; codedH = (h + 15) & ~15u; smallW = d.smallWidth; smallH = d.smallHeight;
+#ifndef __APPLE__
     if (g.vfam == UINT32_MAX) no("the driver does not offer H.264 encoding through Vulkan");
+#endif
     try { make(d, test); } catch (...) { release(); throw; }
 }
 Video::~Video() { try { finish(); } catch (const std::exception& e) { logf("video: %s", e.what()); } release(); }
 
+void Video::begin(const tbVideoDesc& d, bool test, std::vector<uint8_t> s, std::vector<uint8_t> q) {
+    nv12 = g_.buffer(VkDeviceSize(codedW) * codedH * 3 / 2, "video picture");
+    if (test) {
+        for (int i = 0; i < 2; i++) { collect(); g_.submit([&](VkCommandBuffer c) { vkCmdFillBuffer(c, nv12.buf, 0, VK_WHOLE_SIZE, 0x80808080u); Gpu::barrierAll(c); copy(c); }); encode(); }
+        collect(); return;
+    }
+    tableSize = d.tableSize; std::vector<uint16_t> t(size_t(tableSize) * tableSize * tableSize * 4); for (size_t i = 0; i < t.size(); i++) t[i] = i % 4 == 3 ? 0 : uint16_t(std::clamp(d.table[i / 4 * 3 + i % 4], 0.f, 1.f) * 65535.f + .5f);
+    table = g_.uploadBytes(t.data(), t.size() * 2, "video colours"); const VkDeviceSize sb = VkDeviceSize(smallW) * smallH * 8; small = g_.buffer(sb, "small picture"); smallHost = g_.buffer(sb, "small picture readback", Mem::Readback);
+    file_ = std::make_unique<Mp4>(d.path, w, h, d.fpsNum, d.fpsDen, std::move(s), std::move(q), d.sound ? d.sound : "");
+}
+
+#ifndef __APPLE__
 VkImage Video::image(VkImageUsageFlags usage, uint32_t layers, VkDeviceMemory* mem, VkImageView* views) {
     Profile p; const uint32_t fam[2] = {g_.qfam, g_.vfam}; const bool both = usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT; // filled on the main queue: not every encode queue can copy
     VkImageCreateInfo i{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &p.list}; i.imageType = VK_IMAGE_TYPE_2D; i.format = kNv12; i.extent = {codedW, codedH, 1}; i.mipLevels = 1; i.arrayLayers = layers; i.samples = VK_SAMPLE_COUNT_1_BIT; i.usage = usage;
@@ -94,14 +112,7 @@ void Video::make(const tbVideoDesc& d, bool test) {
     }
     VkQueryPoolVideoEncodeFeedbackCreateInfoKHR qf{VK_STRUCTURE_TYPE_QUERY_POOL_VIDEO_ENCODE_FEEDBACK_CREATE_INFO_KHR, &p.info}; qf.encodeFeedbackFlags = VK_VIDEO_ENCODE_FEEDBACK_BITSTREAM_BUFFER_OFFSET_BIT_KHR | VK_VIDEO_ENCODE_FEEDBACK_BITSTREAM_BYTES_WRITTEN_BIT_KHR; VkQueryPoolCreateInfo qc{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, &qf}; qc.queryType = VK_QUERY_TYPE_VIDEO_ENCODE_FEEDBACK_KHR; qc.queryCount = 1; VKC(vkCreateQueryPool(dev, &qc, nullptr, &query_));
     VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO}; cp.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; cp.queueFamilyIndex = g_.vfam; VKC(vkCreateCommandPool(dev, &cp, nullptr, &pool_)); VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO}; ca.commandPool = pool_; ca.commandBufferCount = 1; VKC(vkAllocateCommandBuffers(dev, &ca, &cb_)); VkFenceCreateInfo fc{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; VKC(vkCreateFence(dev, &fc, nullptr, &fence_));
-    nv12 = g_.buffer(VkDeviceSize(codedW) * codedH * 3 / 2, "video picture");
-    if (test) {
-        for (int i = 0; i < 2; i++) { collect(); g_.submit([&](VkCommandBuffer c) { vkCmdFillBuffer(c, nv12.buf, 0, VK_WHOLE_SIZE, 0x80808080u); Gpu::barrierAll(c); copy(c); }); encode(); }
-        collect(); return;
-    }
-    tableSize = d.tableSize; std::vector<uint16_t> t(size_t(tableSize) * tableSize * tableSize * 4); for (size_t i = 0; i < t.size(); i++) t[i] = i % 4 == 3 ? 0 : uint16_t(std::clamp(d.table[i / 4 * 3 + i % 4], 0.f, 1.f) * 65535.f + .5f);
-    table = g_.uploadBytes(t.data(), t.size() * 2, "video colours"); const VkDeviceSize sb = VkDeviceSize(smallW) * smallH * 8; small = g_.buffer(sb, "small picture"); smallHost = g_.buffer(sb, "small picture readback", Mem::Readback);
-    file_ = std::make_unique<Mp4>(d.path, w, h, d.fpsNum, d.fpsDen, std::move(s), std::move(q), d.sound ? d.sound : "");
+    begin(d, test, std::move(s), std::move(q));
 }
 
 void Video::release() {
@@ -156,6 +167,7 @@ void Video::collect() {
     if (!bitsCoherent_) { VkMappedMemoryRange m{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE}; m.memory = bitsMem_; m.size = VK_WHOLE_SIZE; VKC(vkInvalidateMappedMemoryRanges(g_.dev, 1, &m)); }
     if (file_) file_->frame(bitsAt_ + r.offset, r.bytes, pendingKey_);
 }
+#endif
 uint32_t Video::finish() {
     if (!file_) return 0;
     std::string why; Err code = Err::Generic; try { collect(); } catch (const Error& e) { why = e.what(); code = e.code; } // the pictures before it are still a video
