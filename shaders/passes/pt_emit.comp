@@ -7,13 +7,14 @@
 #include "lib/surface.glsl"
 #include "lib/vm.glsl"
 #include "lib/lights.glsl"
+#include "lib/lamp_surface.glsl"
 #include "lib/path.glsl"
 layout(local_size_x = 64) in;
 void body(BSDF_REF Bsdf b) { // p[0] shadow requests, p[3] counters
     if (QUEUE_INDEX >= U32(pc.p[3] + 4ul * CNT_SHADOW).v) return; ShadowBuf sb = ShadowBuf(pc.p[0] + SZ_SHADOW * uint64_t(QUEUE_INDEX)); ShadowReq r = sb.r; if ((r.light & 0x80000000u) == 0u) return; uint id = r.light & 0x7fffffffu; slotSample(r.pixel);
     ShadeData s; uint prog; vec3 mean = vec3(1); float d = abs(r.tmax);
     if (id >= F.lightCount) { EmTri t = getEmTri(id - F.lightCount); s = loadSurface(t.instance, t.prim, r.uv, r.D, d, r.width, F.shutterTime); prog = getMat(s.material).pcSurface; mean = t.Le; }
-    else { Light l = getLight(id); prog = l.pc; mean = vec3(l.gain); d = lampRayLength(l, r.O, r.D, d); s.P = r.O + r.D * d; s.N = s.Ng = s.I = -r.D; s.Pobj = s.P; s.Nobj = s.N; s.dPdx = s.dPdy = vec3(0); s.bary = r.uv; s.dbdx = s.dbdy = vec2(0); s.inst = s.mesh = s.material = NONE; s.prim = id; s.backface = false; s.time = F.shutterTime; s.volumeDensity = vec3(0); s.rayLength = d; s.coneWidth = 0.0; }
+    else { Light l = getLight(id); prog = l.pc; mean = vec3(l.gain); d = lampRayLength(l, r.O, r.D, d); s.P = r.O + r.D * d; s.N = s.Ng = s.I = -r.D; s.Pobj = s.P; s.Nobj = s.N; s.dPdx = s.dPdy = vec3(0); s.bary = r.uv; s.dbdx = s.dbdy = vec2(0); s.inst = s.mesh = s.material = NONE; s.prim = id; s.backface = false; s.time = F.shutterTime; s.volumeDensity = vec3(0); s.rayLength = d; s.coneWidth = 0.0; lampSurface(l, s); }
     uint c = r.cat & 7u; s.pathFlags = PF_SHADOW | (c == CAT_VOLUME ? PF_VOLUME : c == CAT_TRANS ? PF_TRANSMIT : PF_REFLECT) | (lum(r.Ldiff) > 0.5 * lum(r.L) ? PF_DIFFUSE : PF_GLOSSY); s.depth = 1u; s.diffuseDepth = s.glossyDepth = s.transmitDepth = s.transparentDepth = 0u;
     bsdfInit(b, s.Ng, true); b.Ns = s.N; vmSurface(prog, s, b); vec3 k = max(b.emission, vec3(0)) / max(mean, vec3(1e-12)); if (!finite3(k)) k = vec3(0); sb.r.L = r.L * k; sb.r.Ldiff = r.Ldiff * k;
 }

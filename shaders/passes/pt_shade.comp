@@ -17,6 +17,7 @@ void aovWrite(uint hash, vec3 c, float v);
 
 #include "lib/vm.glsl"
 #include "lib/lights.glsl"
+#include "lib/lamp_surface.glsl"
 #include "lib/trace.glsl"
 #include "lib/vm_rays.glsl"
 #include "lib/path.glsl"
@@ -57,6 +58,7 @@ float pathFactor(vec4 f, uint flags) { return (flags & PF_CAMERA) != 0u ? 1.0 : 
 // pc.u[3], when not 0: the count from the third vertex on. The tail of the accumulating resampled tiers takes 2: it starts at x3, where the light sampled
 // at x2 (rt_hit.comp, 8 candidates) still needs lightK(1) for its MIS weight. 8 -> 2 there: Classroom 0.818 -> 0.781 s for 32 frames, the same error
 uint lightK(uint bounce) { if (bounce >= 2u && pc.u[3] != 0u) return pc.u[3]; return bounce == 0u ? F.lightCandidates : F.lightCandidatesLater; }
+bool nearMirrorHas(Path p, uint id) { return (p.flags & PS_NEAR_MIRROR) != 0u && lampByLightSample(id, p.O); } // this lamp's light is in the surface the ray left already
 void addEmitted(uint px, Path p, vec3 L, bool env, uint group) { // light found by following the path itself
     uint cat = (p.flags >> CAT_SHIFT) & 7u, bounces = depthOf(p.depths, 0u, 6u); L = clampContribution(p.T * L, bounces > 1u);
 #ifdef CACHE
@@ -130,7 +132,7 @@ const uint ST_SURFACE = 0u, ST_TRACE = 1u, ST_SHADOW = 2u, ST_EMIT = 3u;
 uint emitterAt(ShadowReq r, out ShadeData s, out vec3 mean) {
     uint id = r.light & 0x7fffffffu, prog; float d = abs(r.tmax);
     if (id >= F.lightCount) { EmTri t = getEmTri(id - F.lightCount); s = loadSurface(t.instance, t.prim, r.uv, r.D, d, r.width, F.shutterTime); prog = getMat(s.material).pcSurface; mean = t.Le; }
-    else { Light l = getLight(id); prog = l.pc; mean = vec3(l.gain); d = lampRayLength(l, r.O, r.D, d); s.P = r.O + r.D * d; s.N = s.Ng = s.I = -r.D; s.Pobj = s.P; s.Nobj = s.N; s.dPdx = s.dPdy = vec3(0); s.bary = r.uv; s.dbdx = s.dbdy = vec2(0); s.inst = s.mesh = s.material = NONE; s.prim = id; s.backface = false; s.time = F.shutterTime; s.volumeDensity = vec3(0); s.rayLength = d; s.coneWidth = 0.0; }
+    else { Light l = getLight(id); prog = l.pc; mean = vec3(l.gain); d = lampRayLength(l, r.O, r.D, d); s.P = r.O + r.D * d; s.N = s.Ng = s.I = -r.D; s.Pobj = s.P; s.Nobj = s.N; s.dPdx = s.dPdy = vec3(0); s.bary = r.uv; s.dbdx = s.dbdy = vec2(0); s.inst = s.mesh = s.material = NONE; s.prim = id; s.backface = false; s.time = F.shutterTime; s.volumeDensity = vec3(0); s.rayLength = d; s.coneWidth = 0.0; lampSurface(l, s); }
     uint c = r.cat & 7u; s.pathFlags = PF_SHADOW | (c == CAT_VOLUME ? PF_VOLUME : c == CAT_TRANS ? PF_TRANSMIT : PF_REFLECT) | (lum(r.Ldiff) > 0.5 * lum(r.L) ? PF_DIFFUSE : PF_GLOSSY); s.depth = 1u; s.diffuseDepth = s.glossyDepth = s.transmitDepth = s.transparentDepth = 0u; return prog;
 }
 #endif
@@ -166,14 +168,14 @@ void shadePath(BSDF_REF Bsdf b, uint px, HitRec h) {
             s.P = miss ? p.D * 1e6 : p.O + p.D * h.t; s.N = s.Ng = s.I = -p.D; s.Pobj = s.P; s.Nobj = s.N; s.dPdx = s.dPdy = vec3(0); s.bary = s.dbdx = s.dbdy = vec2(0); s.inst = s.prim = s.mesh = s.material = NONE; s.backface = false; s.time = F.shutterTime; s.volumeDensity = vec3(0); s.rayLength = h.t; s.coneWidth = 0.0;
             uint kind = (p.flags & PF_CAMERA) != 0u ? RAY_CAMERA : (p.flags & PF_VOLUME) != 0u ? RAY_VOLUME : (p.flags & PF_TRANSMIT) != 0u ? RAY_TRANSMIT : (p.flags & PF_DIFFUSE) != 0u ? RAY_DIFFUSE : RAY_GLOSSY;
             if (miss && !bg) for (uint k = 0u; k < F.sunCount; k++) { // suns are not in the acceleration structure: rays that leave the scene look for them
-                vec3 L; float q; if (NO_LAMPS || !hitSun(k, p.D, L, q)) continue; Light l = getLight(k); if ((l.instance & kind) == 0u || (l.flags & LIGHT_MIS) == 0u || bounces > l.maxBounces + 1u || ((p.flags & PF_CAMERA) == 0u && !lightReaches(k, l.flags, p.flags >> RECEIVER_SHIFT & 31u))) continue; L *= pathFactor(l.factors, p.flags);
+                vec3 L; float q; if (NO_LAMPS || !hitSun(k, p.D, L, q) || nearMirrorHas(p, k)) continue; Light l = getLight(k); if ((l.instance & kind) == 0u || (l.flags & LIGHT_MIS) == 0u || bounces > l.maxBounces + 1u || ((p.flags & PF_CAMERA) == 0u && !lightReaches(k, l.flags, p.flags >> RECEIVER_SHIFT & 31u))) continue; L *= pathFactor(l.factors, p.flags);
                 float w = 1.0; if ((p.flags & PF_SINGULAR) == 0u && p.pdf > 0.0) w = p.pdf / (p.pdf + lightPickPdf(k) * q * float(lightK(bounces - 1u))); addEmitted(px, p, L * w, false, l.lightGroup);
             }
             if (miss && !bg && (F.envHidden & kind) != 0u) return;
             if (miss) {
                 lid = envId(); if ((p.flags & PF_SINGULAR) == 0u && p.pdf > 0.0) lp = envPdf(p.O, p.D); // only the MIS calculation uses the map's density
                 if ((p.flags & (PF_CAMERA | PF_SINGULAR)) != 0u && F.envPc != NONE) { prog = F.envPc; s.dPdx = vec3(p.spread); } else Le = NO_LAMPS ? F.envAverage : envRadiance(p.D);
-            } else { vec2 luv; lid = h.inst - F.instanceCount; if (!hitLight(lid, p.O, p.D, h.t, Le, lp, luv)) Le = vec3(0); s.bary = luv; s.prim = lid; prog = getLight(lid).pc; s.rayLength = lampRayLength(getLight(lid), p.O, p.D, h.t); s.P = p.O + p.D * s.rayLength; }
+            } else { vec2 luv; lid = h.inst - F.instanceCount; if (!hitLight(lid, p.O, p.D, h.t, Le, lp, luv)) Le = vec3(0); s.bary = luv; s.prim = lid; prog = getLight(lid).pc; s.rayLength = lampRayLength(getLight(lid), p.O, p.D, h.t); s.P = p.O + p.D * s.rayLength; lampSurface(getLight(lid), s); }
         } else {
             // The final MIS ray collects emission only. Test the actual material: even
             // emitters excluded from light sampling can contribute to this path.
@@ -204,7 +206,7 @@ void shadePath(BSDF_REF Bsdf b, uint px, HitRec h) {
         if (bg) { if ((F.envHidden & RAY_CAMERA) == 0u) filmAdd(px, F.catcherSlot + CS_BACKGROUND, vec4(p.T * Le, 0)); p.flags &= ~PS_CATCHER_BG; pb.p = p; uint n = atomicAdd(RwU32(pc.p[3] + 4ul * CNT_NEXT).v, 1u); RwU32(pc.p[4] + 4ul * n).v = px; return; }
         if (miss && (camera || (p.flags & PS_FILM_GLASS) != 0u) && (F.flags & FR_TRANSPARENT_FILM) != 0u) { if (!camera) filmBeauty(px, route, vec4(0, 0, 0, -avg3(p.T))); return; } // alpha stays 0, or the glass gives its share back
         if (!camera && !miss) { Light l = getLight(lid); Le *= (l.flags & LIGHT_MIS) == 0u || bounces > l.maxBounces + 1u || !lightReaches(lid, l.flags, p.flags >> RECEIVER_SHIFT & 31u) ? 0.0 : pathFactor(l.factors, p.flags); } // without MIS a lamp is lit by light sampling alone
-        if (NO_LAMPS && !miss) Le = vec3(0); float w = 1.0; if ((p.flags & PF_SINGULAR) == 0u && p.pdf > 0.0) { float q = lightPickPdf(lid) * lp * float(lightK(bounces - 1u)); w = p.pdf / (p.pdf + q); }
+        if (!miss && (NO_LAMPS || nearMirrorHas(p, lid))) Le = vec3(0); float w = 1.0; if ((p.flags & PF_SINGULAR) == 0u && p.pdf > 0.0) { float q = lightPickPdf(lid) * lp * float(lightK(bounces - 1u)); w = p.pdf / (p.pdf + q); }
         if (maxc(Le) > 0.0) addEmitted(px, p, Le * w, miss, lightGroupOf(lid)); if (camera && miss) filmBeauty(px, route, vec4(0, 0, 0, lum(p.T)));
         if ((p.flags & PS_AUX_DONE) == 0u) { filmAdd(px, FS_ALBEDO, vec4(min(Le * p.T, vec3(1)), 0)); if (!miss) p.flags |= PS_AUX_DONE; }
         // lamps are light, not matter: like in Cycles the ray goes on behind them (shadow rays ignore their shape as well)
@@ -327,7 +329,7 @@ void shadePath(BSDF_REF Bsdf b, uint px, HitRec h) {
         // At a bounce limit the ray still flies once, to collect the light its MIS weight was promised (as Cycles does)
         bool last = bounces + 1u > F.maxBounces; p.depths += 1u; bool sing = (bs.kind & BK_SINGULAR) != 0u;
         if (kind == CAT_DIFFUSE) { last = last || s.diffuseDepth + 1u > F.diffuseBounces; p.depths += 1u << 6; } else if (kind == CAT_GLOSSY) { last = last || s.glossyDepth + 1u > F.glossyBounces; p.depths += 1u << 12; } else { last = last || s.transmitDepth + 1u > F.transmissionBounces; p.depths += 1u << 18; }
-        uint f = kind == CAT_DIFFUSE ? PF_DIFFUSE : PF_GLOSSY; f |= refl ? PF_REFLECT : PF_TRANSMIT; if (sing) f |= PF_SINGULAR; uint keep = p.flags & ~(255u | PS_SINGULAR_ONLY); if (sing && (p.flags & PS_SINGULAR_ONLY) != 0u) keep |= PS_SINGULAR_ONLY; keep = (keep & ~(31u << RECEIVER_SHIFT)) | receiver << RECEIVER_SHIFT;
+        uint f = kind == CAT_DIFFUSE ? PF_DIFFUSE : PF_GLOSSY; f |= refl ? PF_REFLECT : PF_TRANSMIT; if (sing) f |= PF_SINGULAR; uint keep = p.flags & ~(255u | PS_SINGULAR_ONLY | PS_NEAR_MIRROR); if (sing && (p.flags & PS_SINGULAR_ONLY) != 0u) keep |= PS_SINGULAR_ONLY; keep = (keep & ~(31u << RECEIVER_SHIFT)) | receiver << RECEIVER_SHIFT;
         if (cat == CAT_NONE) keep = (keep & ~(7u << CAT_SHIFT)) | (kind << CAT_SHIFT); if (kind == CAT_DIFFUSE) { keep |= PS_DIFFUSE_SEEN; }
         if ((F.flags & FR_GLASS_TINTED) != 0u && rand1(g) < glassShare(p.flags, PS_GLASS_STRAIGHT | PS_DIFFUSE_SEEN, bs.fd, bs.f)) keep |= PS_GLASS_STRAIGHT; // same split as the light sample above
         if ((F.flags & FR_FILM_GLASS) != 0u) { if ((camera || (p.flags & PS_FILM_GLASS) != 0u) && kind == CAT_TRANS && bs.roughness <= F.filmGlassRoughness) keep |= PS_FILM_GLASS; else keep &= ~PS_FILM_GLASS; }

@@ -29,6 +29,12 @@ vec3 groupLs(uint i, uint k, bool lost) { // the light only the own pixel sees; 
 float clampShare(vec3 L, bool indirect) { float m = maxc(L); return m > 0.0 ? maxc(clampContribution(L, indirect)) / m : 1.0; }
 #endif
 layout(local_size_x = 8, local_size_y = 8) in;
+// How the normal turns from this pixel to the next along axis a: the smaller step of the two sides, which leaves out edges
+vec3 pixelBend(ivec2 px, Surf s, ivec2 a) {
+    vec3 N = unpackN(s.N), r = vec3(0); float d = 0.16;
+    for (int k = -1; k <= 1; k += 2) { ivec2 q = px + a * k; if (q.x < 0 || q.y < 0 || q.x >= int(F.width) || q.y >= int(F.height)) continue; Surf o = SURF(RT.surf, q.y * int(F.width) + q.x); if ((surfFlags(o) & SF_VALID) == 0u || o.inst != s.inst) continue; vec3 e = unpackN(o.N) - N; float n = dot(e, e); if (n < d) { d = n; r = e; } }
+    return r;
+}
 void body(BSDF_REF Bsdf b) { // p[0] hits, p[6] closures of rt_gbuf ; u[0] as there
     uvec2 px = gl_GlobalInvocationID.xy; if (px.x >= F.width || px.y >= F.height) return; uint i = px.y * F.width + px.x; Surf sf = SURF(RT.surf, i); if ((surfFlags(sf) & (SF_VALID | SF_OFF)) != SF_VALID) return; GBuf gb = GBUF(i); HitRec h = HitBuf(pc.p[0] + SZ_HIT * i).h;
     if (pc.u[0] == 0u || !bsdfRestore(b, pc.p[6], i, F.width * F.height)) { // not kept by rt_gbuf: the same steps again
@@ -36,7 +42,7 @@ void body(BSDF_REF Bsdf b) { // p[0] hits, p[6] closures of rt_gbuf ; u[0] as th
         if ((RT.flags & RTF_REALTIME) != 0u) nearMirrors(b);
         gWalk = vec3(0); if (sssWalks(b, s, false)) { gWalk = b.sssWeight; b.sssWeight = vec3(0); } // that part went into the object from the G-buffer pass
     }
-    Groups t = groupTotals(b); vec3 wo = -gb.D, dd = vec3(0), id = vec3(0), sd = vec3(0), si = vec3(0); float K = float(F.lightCandidates);
+    Groups t = groupTotals(b); const bool nearMirror = (RT.flags & RTF_REALTIME) != 0u && hasNearMirror(b); vec3 bendX = vec3(0), bendY = vec3(0); if (nearMirror) { bendX = pixelBend(ivec2(px), sf, ivec2(1, 0)); bendY = pixelBend(ivec2(px), sf, ivec2(0, 1)); } vec3 wo = -gb.D, dd = vec3(0), id = vec3(0), sd = vec3(0), si = vec3(0); float K = float(F.lightCandidates);
     uint pj[2]; bool ok[2]; bool few = (surfFlags(sf) & SF_HALF) != 0u; float S1 = 0.0, S2 = 0.0; ResDI d0 = DI(RT.di, i); ResGI g0 = GI(RT.gi, i);
     for (uint k = 0u; k < RT.pairings; k++) { int j = pairOfLit(ivec2(px), k); pj[k] = uint(j); ok[k] = j >= 0 && pairOk(sf, SURF(RT.surf, j)); if (ok[k]) { S1 += DI(RT.di, j).c; S2 += GI(RT.gi, j).c; } }
 #ifdef GROUPS
@@ -50,8 +56,8 @@ void body(BSDF_REF Bsdf b) { // p[0] hits, p[6] closures of rt_gbuf ; u[0] as th
             if (a == 0u) { m = d0.c; for (uint k = 0u; k < RT.pairings; k++) if (ok[k]) { LightSample q; float P = VIS(pj[k], 1u + k) != 0u ? targetDI(SURF(RT.surf, pj[k]), -GBUF(pj[k]).D, r.id, r.u, q) : 0.0, n = S1 * P + d0.c * pc0; if (n > 0.0) m += DI(RT.di, pj[k]).c * d0.c * pc0 / n; } m /= S1 + d0.c; }
             else { LightSample q; float P = targetDI(SURF(RT.surf, j), -GBUF(j).D, r.id, r.u, q), n = S1 * P + d0.c * pc0; m = n > 0.0 ? r.c / (S1 + d0.c) * S1 * P / n : 0.0; }
             if (l.valid && m > 0.0) {
-                GroupEval e = groupEval(b, wo, l.wi, t); bool back = dot(l.wi, b.Ng) < 0.0; float q = lightPickPdf(r.id) * l.pdf * K, fs = back ? l.factors.z : l.factors.y, wg = 1.0, ws = 1.0; if (!l.delta && (l.flags & LIGHT_MIS) != 0u) { float qg = few ? 0.0 : pickCount(i, r.id) * l.pdf; wg = few ? 1.0 : qg / (qg + e.pg); ws = q / (q + e.ps); }
-                vec3 L = l.Le * unpackE5(vis) * (r.W * m / l.pdf); if ((RT.flags & RTF_EMITK) != 0u) { uint k = U32(RT.emitK + 4ul * (uint64_t(i) * 3ul + a)).v; if (k == EMITK_OWN) k = U32(RT.emitK + 12ul * uint64_t(j)).v; L *= unpackE5(k); } vec3 cd = e.gd * (l.factors.x * wg) * L, cs = (e.gs * wg + e.s * ws) * fs * L; dd += cd; sd += cs;
+                GroupEval e = groupEval(b, wo, l.wi, t); vec3 nears = nearMirror && lampByLightSample(r.id, sf.P) ? nearMirrorEval(b, wo, l.wi, bendX, bendY) : vec3(0); bool back = dot(l.wi, b.Ng) < 0.0; float q = lightPickPdf(r.id) * l.pdf * K, fs = back ? l.factors.z : l.factors.y, wg = 1.0, ws = 1.0; if (!l.delta && (l.flags & LIGHT_MIS) != 0u) { float qg = few ? 0.0 : pickCount(i, r.id) * l.pdf; wg = few ? 1.0 : qg / (qg + e.pg); ws = q / (q + e.ps); }
+                vec3 L = l.Le * unpackE5(vis) * (r.W * m / l.pdf); if ((RT.flags & RTF_EMITK) != 0u) { uint k = U32(RT.emitK + 4ul * (uint64_t(i) * 3ul + a)).v; if (k == EMITK_OWN) k = U32(RT.emitK + 12ul * uint64_t(j)).v; L *= unpackE5(k); } vec3 cd = e.gd * (l.factors.x * wg) * L, cs = (e.gs * wg + e.s * ws + nears) * fs * L; dd += cd; sd += cs;
 #ifdef GROUPS
                 gl[a] = lightGroupOf(r.id); gdd[a] = cd; gsd[a] = cs;
 #endif

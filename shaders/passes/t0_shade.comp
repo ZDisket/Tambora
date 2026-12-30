@@ -8,6 +8,7 @@
 #include "lib/surface.glsl"
 #include "lib/vm.glsl"
 #include "lib/lights.glsl"
+#include "lib/lamp_surface.glsl"
 #include "lib/screen.glsl"
 #include "lib/shadow_map.glsl"
 #include "lib/fibre_t0.glsl"
@@ -38,7 +39,7 @@ void body(BSDF_REF Bsdf b) {
     ShadeData s; uint prog = NONE; vec3 Le = vec3(0); bool screenSss = pc.p[4] != 0ul; vec3 Es = vec3(0); if (screenSss) SssOut(pc.p[4] + 48ul * i).r.inst = 0u;
     if (miss || lightHit) {
         s.P = miss ? r.D * 1e6 : r.O + r.D * h.t; s.N = s.Ng = s.I = -r.D; s.Pobj = s.P; s.Nobj = s.N; s.dPdx = vec3(r.spread); s.dPdy = vec3(0); s.bary = s.dbdx = s.dbdy = vec2(0); s.inst = s.prim = s.mesh = s.material = NONE; s.backface = false; s.time = 0.0; s.volumeDensity = vec3(0); s.rayLength = h.t; s.coneWidth = 0.0;
-        if (miss && (F.envHidden & RAY_CAMERA) != 0u) { } else if (miss) { if (F.envPc != NONE) prog = F.envPc; else Le = F.envAverage; } else { float lp; vec2 luv; uint id = h.inst - F.instanceCount; hitLight(id, r.O, r.D, h.t, Le, lp, luv); s.bary = luv; s.prim = id; prog = getLight(id).pc; }
+        if (miss && (F.envHidden & RAY_CAMERA) != 0u) { } else if (miss) { if (F.envPc != NONE) prog = F.envPc; else Le = F.envAverage; } else { float lp; vec2 luv; uint id = h.inst - F.instanceCount; hitLight(id, r.O, r.D, h.t, Le, lp, luv); s.bary = luv; s.prim = id; prog = getLight(id).pc; lampSurface(getLight(id), s); }
     } else { s = loadSurface(h.inst, h.prim, h.bary, r.D, h.t, r.width0 + r.spread * h.t, 0.0); prog = getMat(s.material).pcSurface; }
     s.pathFlags = PF_CAMERA; s.depth = s.diffuseDepth = s.glossyDepth = s.transmitDepth = s.transparentDepth = 0u;
     if (!miss && !lightHit && (getInst(s.inst).flags & INST_HOLDOUT) != 0u) { RwV4(pc.p[1] + 16ul * i).v = vec4(0); ReqRef(pc.p[2] + 64ul * i).r = q; return; }

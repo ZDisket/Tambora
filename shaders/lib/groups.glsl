@@ -10,7 +10,23 @@ bool lobeSharp(const Lobe l) {
 }
 // Real time: reflections up to a roughness of 0.032 are mirrors. They blur by a pixel or two at most, but as rough lobes they scatter their one ray, and with it the guides of the filter: ragged edges
 void nearMirrors(BSDF_REF Bsdf b) {
-    for (int k = 0; k < b.count; k++) { uint f = b.lobes[k].type; if (lobeFamily(f) != LT_GGX || (f & (LF_T | LF_FLIP)) != 0u) continue; vec2 a = unpackHalf2x16(b.lobes[k].ab); if (a.x * a.y <= 1.05e-6) b.lobes[k].type |= LF_SINGULAR; }
+    for (int k = 0; k < b.count; k++) { uint f = b.lobes[k].type; if (lobeFamily(f) != LT_GGX || (f & (LF_T | LF_FLIP)) != 0u) continue; vec2 a = unpackHalf2x16(b.lobes[k].ab); if (a.x * a.y <= 1.05e-6 && (f & LF_SINGULAR) == 0u) b.lobes[k].type |= LF_SINGULAR | LF_NEAR; }
+}
+bool hasNearMirror(BSDF_REF Bsdf b) { for (int k = 0; k < b.count; k++) if ((b.lobes[k].type & LF_NEAR) != 0u && b.lobes[k].pick > 0.0) return true; return false; }
+// What those mirrors show of a small lamp in direction wi, with their true roughness. The mirror ray finds small lamps too rarely, point lamps never.
+// dx, dy: how the normal turns from this pixel to the next. On small round things the highlight is much smaller than a pixel, and hardly a sample meets it: it is given the size of the pixel, as a Gaussian
+// over the normals in it (after Tokuyoshi and Kaplanyan 2019). The light in it stays the same, and on an edge that is round in one direction it widens in that one alone
+vec3 nearMirrorEval(BSDF_REF Bsdf b, vec3 wo, vec3 wi, vec3 dx, vec3 dy) {
+    vec3 f = vec3(0), h = normalize(wo + wi); float bend = (dot(dx, dx) + dot(dy, dy)) / 12.0; // variance of a pixel wide box: 1/12
+    for (int k = 0; k < b.count; k++) {
+        Lobe l = b.lobes[k]; if ((l.type & LF_NEAR) == 0u) continue; vec2 a = unpackHalf2x16(l.ab); float a2 = a.x * a.y, w2 = a2 + bend, c = dot(h, l.N), k2 = 1.0; if (c <= 0.0) continue;
+        if (bend > 0.0) { // from the GGX of that width, which has long tails, to the Gaussian
+            vec3 t, s; basis(l.N, t, s); vec2 u = vec2(dot(dx, t), dot(dx, s)), v = vec2(dot(dy, t), dot(dy, s)), m = vec2(dot(h, t), dot(h, s)) / c; float xx = 0.5 * a2 + (u.x * u.x + v.x * v.x) / 12.0, yy = 0.5 * a2 + (u.y * u.y + v.y * v.y) / 12.0, xy = (u.x * u.y + v.x * v.y) / 12.0;
+            float det = max(xx * yy - xy * xy, 0.25 * a2 * a2), g = exp(-0.5 * (yy * m.x * m.x - 2.0 * xy * m.x * m.y + xx * m.y * m.y) / det) / (TWO_PI * sqrt(det)), tan2 = dot(m, m), d = w2 / (PI * (w2 + tan2) * (w2 + tan2)); k2 = mix(1.0, g / d, bend / w2);
+        }
+        l.type &= ~LF_SINGULAR; l.ab = packHalf2x16(sqrt(a * a + bend)); float p; f += lobeEval(b, l, wo, wi, p) * l.weight * (l.scale * k2);
+    }
+    return f;
 }
 struct Groups { float g, s; }; // selection totals
 vec3 gWalk = vec3(0); // subsurface weight that walks through the object (lib/sss_start.glsl). It belongs to group S, not to the Lambert lobe of b.sssWeight

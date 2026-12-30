@@ -151,6 +151,16 @@ def coat(g, e):
         for t in (1, 2):
             a = still(s, 16, W, W, tier=t, denoiser=5, antialiasing=0)[..., :3].mean(-1); q, k, d = float(a[m].mean() / l[m].mean()), edge(a) / edge(l), float(np.abs(a - l)[m].mean() / np.abs(l - np.median(l[m]))[m].mean()); items.append((f'tier {t}, 16 frames', np.repeat(a[..., None], 3, -1)))
             g.check(f'bars in a {nm0} coated surface, coat {coat_}, tier {t}', abs(q - 1) < .04 and .6 < k < 1.25 and d < .35, f'brightness {q:.3f}, contrast of the edges {k:.3f}, error against the contrast of the picture {d:.3f}')
+    def ball(lamp, coat=1., cr=.03, metal=0., base=(.05, .2, .8)):
+        s = Scene(e); s.add(s.mesh(*sphere(96)), s.material(base=base, metallic=metal, roughness=.03 if metal else .8, specular=.5 if metal else 0, coat=coat, coat_roughness=cr), T(0, 0, 1)); s.world((.02, .02, .02), 1.); s.camera((0, -5, 1), (0, 0, 1), 30, 1.)
+        s.light('sun', T(rx=50, ry=25), power=3., angle=.00918) if lamp == 'sun' else s.light('point', T(1.5, -3, 3), power=300., radius=lamp); return s
+    for lamp, nm0 in ((0., 'a point lamp'), (.02, 'a lamp of 2 cm'), (.1, 'a lamp of 10 cm'), ('sun', 'the sun')): # issue 2 on GitHub: a coat of 0.03, the default, counts as a mirror, and no ray found small lamps in it
+        for metal in (0., 1.):
+            r, b = (truth(ball(lamp, c, metal=metal), W, W, 256)[0] for c in ((1., 0.) if not metal else (0., 0.))); l = r[..., :3].mean(-1); cy, cx = np.unravel_index(l.argmax(), l.shape); q = np.s_[max(cy - 6, 0):cy + 7, max(cx - 6, 0):cx + 7]; dark = np.median(l[q]); show = lambda a: float((np.clip(a[..., :3].mean(-1), 0, 2)[q] - dark).clip(0).sum()); items.append((f'{nm0}, metal {metal:.0f}: tier 3', r))
+            for t in (1, 2):
+                for d, nm in ((5, 'NRD'), (10, 'Open Image Denoise 3')): a = still(ball(lamp, 0. if metal else 1., metal=metal), 32, W, W, tier=t, denoiser=d); items.append((f'tier {t}, {nm}', a)); g.check(f'{nm0} shows in a reflection of roughness 0.03: metal {metal:.0f}, tier {t}, {nm}', .3 * show(r) < show(a) < (1.6 if d == 10 else 10) * show(r) and a[..., :3].mean() < 1.3 * max(float(np.clip(r, 0, 250).mean()), float(np.clip(b, 0, 250).mean())), f'light up to 2 around the highlight {show(a):.2f}, tier 3 {show(r):.2f}')
+    def dark(c): s = Scene(e); s.add(s.mesh(*sphere(48)), s.material(base=(0, 0, 0), specular=0, roughness=1, coat=c, coat_roughness=.03), T(0, 0, 1)); s.world((1, 1, 1), 1.); s.camera((0, -5, 1), (0, 0, 1), 12, 1.); return mean(s.render(64, 64, tier=3, samples=256, denoiser=0, clampIndirect=0))
+    x = [dark(c) for c in (1., 2., 50.)]; g.check('coat weights above 1 count in full, as in Cycles', abs(x[1] / x[0] - 2) < .05 and abs(x[2] / x[0] - 50) < 1, ' '.join(f'{v:.3f}' for v in x))
     sheet(RES / 'coat.png', items, 5, 'Clear coat in real time')
 
 @part

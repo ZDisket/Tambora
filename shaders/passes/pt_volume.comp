@@ -170,7 +170,7 @@ void main() {
     float uc = clamp(pick / max(avg3v(mS[i]), 1e-30), 0.0, 0.99999994), c = phaseSample(mPh[i], mPar[i], uc); vec3 wi = phaseDir(p.D, c, u.y), f = mixEval(dot(p.D, wi), pdf); if (!(pdf > 0.0)) return;
     if ((p.flags & PS_AUX_DONE) == 0u) { vec3 a = vec3(0); for (uint k = 0u; k < mN; k++) a += mS[k]; filmAdd(px, FS_ALBEDO, vec4(min(a / max(maxc(a), 1e-30) * p.T, vec3(1)) * share, 0)); p.flags |= PS_AUX_DONE; }
     p.T = evW * f / pdf; p.width += p.spread * evT; p.spread = max(p.spread, 0.25); p.O += p.D * evT; p.D = wi; p.pdf = pdf; p.tmin = 0.0; p.minPdf = min(p.minPdf, pdf); p.depths += 1u; vb = min(vb + 1u, 63u);
-    bool end = bounces + 1u > F.maxBounces || vb > F.volumeBounces; p.flags = (p.flags & ~(255u | PS_SINGULAR_ONLY | (63u << 26) | (cat == CAT_NONE ? 7u << CAT_SHIFT : 0u))) | PF_VOLUME | (cat == CAT_NONE ? CAT_VOLUME << CAT_SHIFT : 0u) | (end ? PS_LAST : 0u) | (vb << 26) | ((F.flags & FR_GLASS_TINTED) != 0u ? PS_GLASS_STRAIGHT : 0u); // glass filters what a medium scattered, as after a diffuse surface
+    bool end = bounces + 1u > F.maxBounces || vb > F.volumeBounces; p.flags = (p.flags & ~(255u | PS_SINGULAR_ONLY | PS_NEAR_MIRROR | (63u << 26) | (cat == CAT_NONE ? 7u << CAT_SHIFT : 0u))) | PF_VOLUME | (cat == CAT_NONE ? CAT_VOLUME << CAT_SHIFT : 0u) | (end ? PS_LAST : 0u) | (vb << 26) | ((F.flags & FR_GLASS_TINTED) != 0u ? PS_GLASS_STRAIGHT : 0u); // glass filters what a medium scattered, as after a diffuse surface
     if (bounces >= F.rrStart) { float q = clamp(sqrt(maxc(p.T)), 0.05, 1.0); if (u.z >= q) return; p.T /= q; } if (!finite3(p.T) || maxc(p.T) <= 0.0) return;
 #ifdef SPLIT
     PathBuf(pc.p[8] + SZ_PATH * px).p = p;

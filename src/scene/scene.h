@@ -131,7 +131,7 @@ private:
     std::vector<ImageRes> images_;
     std::vector<MatRes> matRes_;
     std::vector<tbLight> lampInputs_;
-    std::vector<uint32_t> lightLinks_; std::vector<uint32_t> matTable_;
+    std::vector<uint32_t> lightLinks_; std::vector<gpu::Affine> lampSpace_; /* world to lamp */ std::vector<uint32_t> matTable_;
     // What the draw lists, bounds and ray tracing structures were made from, by instance, so that a few that move among very many do not make everything anew (commitMoved)
     RawVec<float> box_; RawVec<uint64_t> mark_; std::vector<uint32_t> entryFirst_, entry_, touched_ /* sent again */, moved_ /* and somewhere else */, tlasRows_; bool tlasAll_ = true; // entry_[entryFirst_[i]..]: places of instance i in remap ; tlasAll_: more than tlasRows_ is out of date
     void instanceBox(uint32_t i); void entryBox(size_t e); void bounds(); void commitMoved(); VkAccelerationStructureInstanceKHR tlasInstance(uint32_t i, const gpu::Affine* at) const;

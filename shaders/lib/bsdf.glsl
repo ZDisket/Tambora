@@ -35,6 +35,7 @@ const uint LT_DIFFUSE = 0u, LT_GGX = 1u, LT_SHEEN = 2u, LT_VELVET = 3u, LT_TOON 
 const uint LF_R = 8u, LF_T = 16u;            // reflects / transmits
 const uint LF_FLIP = 32u;                    // transmission modelled as a reflection mirrored at the surface plane (translucent, thin wall)
 const uint LF_SINGULAR = 64u, LF_DIFFUSE = 128u, LF_FILM = 256u;
+const uint LF_NEAR = 2048u;                  // a slightly rough reflection that counts as a mirror (nearMirrors in lib/groups.glsl)
 const uint LF_FRESNEL = 0x600u, FK_ONE = 0u, FK_DIEL = 0x200u, FK_F82 = 0x400u, FK_COND = 0x600u;
 
 // 64 bytes. weight excludes `scale` (multiscatter energy compensation); half-float pairs are packed with packHalf2x16.
@@ -61,7 +62,7 @@ struct Bsdf {
     vec3 Ng, Ns; uint flags;
     bool entering, thin;
 };
-const uint BK_DIFFUSE = 1u, BK_GLOSSY = 2u, BK_TRANSMIT = 4u, BK_SINGULAR = 8u, BK_TRANSPARENT = 16u, BK_SSS = 32u;
+const uint BK_DIFFUSE = 1u, BK_GLOSSY = 2u, BK_TRANSMIT = 4u, BK_SINGULAR = 8u, BK_TRANSPARENT = 16u, BK_SSS = 32u, BK_NEAR = 64u; // NEAR: from a lobe with LF_NEAR
 struct BsdfSample { vec3 wi; vec3 f; float pdf; uint kind; float roughness; float eta; vec3 fd; }; // fd: diffuse part of f (non-singular) ; roughness: sqrt(alpha), 1 diffuse, 0 singular; eta: n_t/n_i when refracted, else 1
 
 const float BSDF_CUTOFF = 1e-5;              // lobes below this weight are dropped (CLOSURE_WEIGHT_CUTOFF)
@@ -272,7 +273,7 @@ bool bsdfSample(BSDF_REF Bsdf b, vec3 wo, vec3 u, out BsdfSample s) {
     float side = dot(l.N, s.wi), g = dot(b.Ng, s.wi); bool tr = fam == LT_CHIANG ? fr.x > 0.5 : fam == LT_HAIR ? (l.type & LF_T) != 0u : side < 0.0; // fibres: by lobe, as Cycles counts bounces
     if (fam < LT_HAIR && side * g <= 0.0) return false; // never leave through the wrong side of the geometry
     if (tr && fam == LT_GGX && (l.type & LF_FLIP) == 0u) s.eta = l.ior;
-    if ((l.type & LF_SINGULAR) != 0u) { s.kind = BK_GLOSSY | BK_SINGULAR | (tr ? BK_TRANSMIT : 0u); s.f = l.weight * l.scale * fr * (total / l.pick); return true; }
+    if ((l.type & LF_SINGULAR) != 0u) { s.kind = BK_GLOSSY | BK_SINGULAR | (tr ? BK_TRANSMIT : 0u) | ((l.type & LF_NEAR) != 0u ? BK_NEAR : 0u); s.f = l.weight * l.scale * fr * (total / l.pick); return true; }
     s.f = bsdfEval(b, wo, s.wi, s.pdf, s.fd); if (!(s.pdf > 0.0) || !finite3(s.f) || !finite1(s.pdf)) return false;
     s.kind = ((l.type & LF_DIFFUSE) != 0u ? BK_DIFFUSE : BK_GLOSSY) | (tr ? BK_TRANSMIT : 0u);
     s.roughness = fam == LT_GGX || fam == LT_ASHIKHMIN ? sqrt(sqrt(ab.x * ab.y)) : fam == LT_CHIANG ? sqrt(ab.x) : fam == LT_HAIR ? ab.x : 1.0; return true;

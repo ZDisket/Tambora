@@ -72,6 +72,13 @@ float areaSpread(Light l, float cosL) { // Cycles area_light_spread_attenuation
 // Position q (relative to the centre, in the plane of the lamp) in units of its half axes; the axes are skewed under a non-uniformly scaled parent
 vec2 areaUV(Light l, vec3 q) { float c = dot(l.axisX, l.axisY), u = dot(q, l.axisX), v = dot(q, l.axisY); return vec2(u - c * v, v - c * u) / max(1.0 - c * c, 1e-6) / vec2(l.sizeX, l.sizeY); }
 // Urena et al. 2013, "An Area-Preserving Parametrization for Spherical Rectangles"
+// The part of an area lamp with a narrow beam that can light P at all: a rectangle around the circle from which P is inside the beam (as in Cycles). Samples of the whole lamp would nearly all be black.
+// An ellipse becomes that rectangle where it is the smaller one; its corners outside the ellipse are black
+Light beamPart(Light l, vec3 P) {
+    if (l.spread >= 2.6 || (l.type != LIGHT_RECT && l.type != LIGHT_ELLIPSE) || abs(dot(l.axisX, l.axisY)) > 1e-3) return l;
+    vec3 d = P - l.pos; float r = dot(d, l.dir) * tan(0.5 * l.spread) * 1.0001; if (r <= 0.0) return l; vec2 m = vec2(dot(d, l.axisX), dot(d, l.axisY)), h = vec2(l.sizeX, l.sizeY), a = max(m - r, -h), b = min(m + r, h), e = 0.5 * (b - a);
+    if (min(e.x, e.y) <= 0.0) return l; float area = 4.0 * e.x * e.y; if (area >= l.area) return l; m = 0.5 * (a + b); l.pos += l.axisX * m.x + l.axisY * m.y; l.sizeX = e.x; l.sizeY = e.y; l.area = area; l.type = LIGHT_RECT; return l;
+}
 struct SphQuad { vec3 o, x, y, z; float z0, z0sq, x0, y0, y0sq, x1, y1, y1sq, b0, b1, b0sq, k, S; };
 SphQuad sphQuad(vec3 s, vec3 ex, vec3 ey, vec3 o) {
     SphQuad q; q.o = o; float xl = length(ex), yl = length(ey); q.x = ex / xl; q.y = ey / yl; q.z = cross(q.x, q.y); vec3 d = s - o; q.z0 = dot(d, q.z); if (q.z0 > 0.0) { q.z = -q.z; q.z0 = -q.z0; }
@@ -130,10 +137,10 @@ LightSample evalLight(uint id, vec2 u, vec3 P) { // pdf: solid angle density, wi
         float ct = 1.0 - u.x * om, st2 = max(0.0, u.x * om * (2.0 - u.x * om)), ph = TWO_PI * u.y; vec3 ax = d / D, t, b; basis(ax, t, b); s.wi = normalize(sqrt(st2) * (cos(ph) * t + sin(ph) * b) + ct * ax);
         s.dist = lampDisk(l) ? D / ct : D * ct - (inside ? -1.0 : 1.0) * sqrt(max(0.0, r2 - d2 * st2)); s.pdf = 1.0 / (TWO_PI * om); s.Le = l.radiance; if (l.type == LIGHT_SPOT && !inside) s.Le *= spotFactor(l, s.wi);
     } else {
-        SphQuad q; vec3 p; bool sa = l.type == LIGHT_RECT && quadUsesSolidAngle(l, P, q);
+        const Light whole = l; l = beamPart(l, P); SphQuad q; vec3 p; bool sa = l.type == LIGHT_RECT && quadUsesSolidAngle(l, P, q);
         if (sa) { p = sphQuadSample(q, u); s.pdf = 1.0 / q.S; } else if (l.type == LIGHT_RECT) p = l.pos + l.axisX * (l.sizeX * (2.0 * u.x - 1.0)) + l.axisY * (l.sizeY * (2.0 * u.y - 1.0)); else { vec2 k = sampleDisk(u); p = l.pos + l.axisX * (l.sizeX * k.x) + l.axisY * (l.sizeY * k.y); }
         vec3 d = p - P; float d2 = dot(d, d); if (d2 <= 0.0) return s; s.dist = sqrt(d2); s.wi = d / s.dist; float c = dot(-s.wi, l.dir); if (c <= 1e-6) return s; if (!sa) s.pdf = d2 / (c * l.area);
-        s.Le = l.radiance * areaSpread(l, c); uv = areaUV(l, p - l.pos) * 0.5 + 0.5;
+        s.Le = l.radiance * areaSpread(l, c); uv = areaUV(whole, p - whole.pos); if (whole.type == LIGHT_ELLIPSE && dot(uv, uv) > 1.0) return s; uv = uv * 0.5 + 0.5;
     }
     s.program = l.pc != NONE; s.uv = uv;
     s.valid = s.pdf > 0.0 && maxc(s.Le) > 0.0; return s;
@@ -143,9 +150,14 @@ LightSample evalLight(uint id, vec2 u, vec3 P) { // pdf: solid angle density, wi
 bool hitLight(uint id, vec3 P, vec3 wi, float t, out vec3 Le, out float pdf, out vec2 luv) {
     Light l = getLight(id); luv = vec2(0); Le = l.radiance; vec2 uv = vec2(0);
     if (l.type == LIGHT_POINT || l.type == LIGHT_SPOT) { vec3 d = l.pos - P; float d2 = dot(d, d); if (d2 <= 0.0) return false; bool inside = lampInside(l, d2); pdf = 1.0 / (TWO_PI * (inside ? 2.0 : lampCone(l, d2))); if (l.type == LIGHT_SPOT && !inside) Le *= spotFactor(l, wi); }
-    else { float c = dot(-wi, l.dir); if (c <= 1e-6) return false; SphQuad q; pdf = l.type == LIGHT_RECT && quadUsesSolidAngle(l, P, q) ? 1.0 / q.S : t * t / (c * l.area); Le *= areaSpread(l, c); vec3 p = P + wi * t - l.pos; uv = areaUV(l, p) * 0.5 + 0.5; }
+    else { float c = dot(-wi, l.dir); if (c <= 1e-6) return false; SphQuad q; Light part = beamPart(l, P); pdf = part.type == LIGHT_RECT && quadUsesSolidAngle(part, P, q) ? 1.0 / q.S : t * t / (c * part.area); Le *= areaSpread(l, c); vec3 p = P + wi * t - l.pos; uv = areaUV(l, p) * 0.5 + 0.5; }
     luv = uv;
     return true;
+}
+// Lamps that slightly rough mirrors get from light samples and not from the mirror ray (nearMirrorEval in lib/groups.glsl): those that look small from P, and those without MIS, which no ray shows
+bool lampByLightSample(uint id, vec3 P) {
+    if (id >= F.lightCount) return false; Light l = getLight(id); if ((l.flags & LIGHT_DELTA) != 0u || (l.flags & LIGHT_MIS) == 0u) return true;
+    return l.type == LIGHT_SUN ? l.sizeY < 7.2e-5 : max(l.sizeX, l.type <= LIGHT_SPOT ? 0.0 : l.sizeY) < 0.012 * length(l.pos - P); // half the angle below 0.7 degrees
 }
 // Distance that the nodes of a lamp see: to the disk of a lamp with soft falloff
 float lampRayLength(Light l, vec3 O, vec3 D, float t) { vec3 d = l.pos - O; float c = dot(d, D); return l.type <= LIGHT_SPOT && (l.flags & LIGHT_SOFT_FALLOFF) != 0u && c > 0.0 ? dot(d, d) / c : t; }

@@ -6,6 +6,7 @@
 #include "lib/surface.glsl"
 #include "lib/vm.glsl"
 #include "lib/lights.glsl"
+#include "lib/lamp_surface.glsl"
 #include "lib/trace.glsl"
 #include "lib/vm_rays.glsl"
 #include "lib/path.glsl"
@@ -33,7 +34,7 @@ void body(BSDF_REF Bsdf b) {
         s.P = miss ? p.D * 1e6 : p.O + p.D * h.t; s.N = s.Ng = s.I = -p.D; s.Pobj = s.P; s.Nobj = s.N; s.dPdx = s.dPdy = vec3(0); s.bary = s.dbdx = s.dbdy = vec2(0); s.inst = s.prim = s.mesh = s.material = NONE; s.backface = false; s.time = F.shutterTime; s.volumeDensity = vec3(0); s.rayLength = h.t; s.coneWidth = 0.0;
         if (miss) for (uint k = 0u; k < F.sunCount; k++) { vec3 L; float q; if (!hitSun(k, p.D, L, q)) continue; Light l = getLight(k); if ((l.instance & kind) == 0u || (l.flags & LIGHT_MIS) == 0u || !lightReaches(k, l.flags, p.flags >> RECEIVER_SHIFT & 31u)) continue; addE(i, L * FACTOR(l.factors) * p.pdf / (p.pdf + pickCount(i, k) * q), l.lightGroup); }
         if (miss && (F.envHidden & kind) != 0u) return;
-        if (miss) { lid = envId(); lp = envPdf(p.O, p.D); Le = envRadiance(p.D); } else { vec2 luv; lid = h.inst - F.instanceCount; if (!hitLight(lid, p.O, p.D, h.t, Le, lp, luv)) Le = vec3(0); s.bary = luv; s.prim = lid; prog = getLight(lid).pc; s.rayLength = lampRayLength(getLight(lid), p.O, p.D, h.t); s.P = p.O + p.D * s.rayLength; }
+        if (miss) { lid = envId(); lp = envPdf(p.O, p.D); Le = envRadiance(p.D); } else { vec2 luv; lid = h.inst - F.instanceCount; if (!hitLight(lid, p.O, p.D, h.t, Le, lp, luv)) Le = vec3(0); s.bary = luv; s.prim = lid; prog = getLight(lid).pc; s.rayLength = lampRayLength(getLight(lid), p.O, p.D, h.t); s.P = p.O + p.D * s.rayLength; lampSurface(getLight(lid), s); }
     } else { s = loadSurface(h.inst, h.prim, h.bary, p.D, h.t, p.width + p.spread * h.t, F.shutterTime); prog = getMat(s.material).pcSurface; }
     s.pathFlags = p.flags & 255u; s.depth = 1u; s.diffuseDepth = p.depths >> 6 & 63u; s.glossyDepth = p.depths >> 12 & 63u; s.transmitDepth = p.depths >> 18 & 63u; s.transparentDepth = tp;
     bsdfInit(b, s.Ng, !s.backface); b.Ns = s.N; if ((p.flags & PS_DIFFUSE_SEEN) != 0u) b.flags |= ((F.flags & FR_CAUSTICS_REFLECT) == 0u ? BFL_NO_REFLECT_CAUSTICS : 0u) | ((F.flags & FR_CAUSTICS_REFRACT) == 0u ? BFL_NO_REFRACT_CAUSTICS : 0u); b.flags |= BFL_THIN_TRANSPARENT; if (coarseFar(p.spread)) b.flags |= BFL_COARSE; gNodeSeed = hash2(i, 1u); if (prog != NONE) vmSurface(prog, s, b);

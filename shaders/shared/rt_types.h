@@ -37,6 +37,7 @@ struct Surf { vec3 P; uint Ng; vec3 Pl; uint N; uint dsLum; uint af; uint inst; 
 const uint SF_CLEAR = 512u; // partly transparent, nothing sharp to mirror: the sharp ray shows what lies behind
 const uint SF_TURNS = 1024u; // clear coat over a rougher gloss in real time: odd pixels hold what the coat mirrors, even ones all other light (mirrorTurn), each with guides of its own for the filter; rt_compose adds the two up
 const uint SF_BACK = 2048u, SF_THROUGH = 4096u; // Open Image Denoise 3, clear layers in real time. THROUGH: the lot sent the ray of this pixel to what lies behind ; BACK: to the reflection, though the layer shows mostly what lies behind: rt_pack describes it like its neighbours
+const uint SF_LIT_NEAR = 8192u; // lit for the small lamps in a slightly rough mirror alone (nearMirrorEval): a mirror for everything else
 const uint SF_SPLIT = 256u; // clear glass in real time: even pixels show what lies behind it, odd ones the reflection, each at twice its share; rt_compose puts them together
 const uint SF_VALID = 1u, SF_TRANSMITS = 2u, SF_GI = 4u, SF_SPEC = 8u, SF_LIT = 16u, SF_HALF = 32u;
 // Light lists and lighting at half resolution (lib/rt_tiles.glsl, lib/rt_lowres.glsl). LISTS: light candidates come partly from the list of the pixel's tile ; LISTS_NEW: no list yet (first frame) ; LOWRES: one pixel in 2 x 2 is lit, the others take its light (SF_OFF)

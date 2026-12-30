@@ -339,7 +339,7 @@ void Scene::setLights(const tbLight* in, uint32_t n, uint32_t stride) {
         d.gain = (float)i; lights.push_back(d);
     }
     std::stable_partition(lights.begin(), lights.end(), [](const Light& l) { return l.type == LIGHT_SUN; }); sunCount = 0; for (auto& l : lights) sunCount += l.type == LIGHT_SUN;
-    lightLinks_.clear(); for (auto& l : lights) { const tbLight& s = in[(size_t)l.gain]; lightLinks_.push_back(s.receivers ? s.receivers : ~0u); lightLinks_.push_back(s.blockers ? s.blockers : ~0u); l.gain = 1; }
+    lightLinks_.clear(); lampSpace_.clear(); for (auto& l : lights) { const tbLight& s = in[(size_t)l.gain]; lightLinks_.push_back(s.receivers ? s.receivers : ~0u); lightLinks_.push_back(s.blockers ? s.blockers : ~0u); lampSpace_.push_back(inverse(aff(s.matrix))); l.gain = 1; }
     lampRadiance_.clear(); for (auto& l : lights) lampRadiance_.push_back(l.radiance);
     lampInputs_.swap(next); ++lampRevision;
     lightDirty_ = tlasDirty_ = true; version++;
@@ -661,6 +661,7 @@ void Scene::groupEmitters(const RawVec<EmTri>& tris) {
 // Lamp programs: material ids become addresses, and the mean of each program goes into the radiance for choosing lamps
 void Scene::uploadLights() {
     std::vector<Light> l = lights; for (auto& x : l) x.pc = x.pc < mats.size() ? mats[x.pc].pcSurface : ~0u; l.insert(l.end(), portals.begin(), portals.end()); if (l.empty()) { l.emplace_back(); l[0].pc = ~0u; } replace(bLight, l.data(), l.size() * sizeof(Light), "lights");
+    std::vector<uint32_t> k = lightLinks_; const size_t n = k.size(); k.resize(n + lampSpace_.size() * 12); if (n) std::memcpy(k.data() + n, lampSpace_.data(), lampSpace_.size() * 48); else k.assign(2, ~0u); replace(bLightLinks, k.data(), k.size() * 4, "light links"); // and what lampSurface needs
 }
 void Scene::lampGains(const Buffer& luts) {
     bool any = false; for (size_t i = 0; i < lights.size(); i++) { auto& l = lights[i]; l.radiance = lampRadiance_[i]; l.gain = 1; any |= l.pc < mats.size() && mats[l.pc].pcSurface != ~0u; }
@@ -719,7 +720,7 @@ void Scene::buildLights(const Buffer& luts) {
         if (a.empty()) a.push_back({0, 0, 0, 0});
         replace(bAlias, a.data(), a.size() * sizeof(AliasEntry), "light alias table"); aliasKey_ = std::move(key); emPower_ = std::move(power);
     }
-    emBefore_ = {}; uploadLights(); std::vector<uint32_t> k = lightLinks_; if (k.empty()) k.resize(2, ~0u); replace(bLightLinks, k.data(), k.size() * 4, "light links");
+    emBefore_ = {}; uploadLights();
 }
 
 static uint32_t mipCount(uint32_t w, uint32_t h) { uint32_t n = 1; while ((w | h) >> n) n++; return n; }

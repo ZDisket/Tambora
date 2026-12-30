@@ -33,7 +33,7 @@ void main() {
         }
     }
     const bool mirrored = (surfFlags(s) & SF_BACK) != 0u && at == i; vec4 S = sf(i, FS_COMBINED), q = sf(at, SFS_GUIDE), D = vec4(0), L = vec4(0);
-    bool valid = (surfFlags(s) & SF_VALID) != 0u, replaced = q.y > 0.0 && (RT.denoiser != DN_OIDN3 || !valid || ((surfFlags(s) & SF_LIT) == 0u || surfAlpha(s) < 0.0025) && unpackHalf2x16(s.dsLum).x < 0.05); /* OIDN 3: only mirrors and clear glass, not the coat that a lot picked */ vec3 eye = s.P - g.D * s.t, P = s.P, N = unpackN(s.N), Pp = prevPlace(i, s); float rough = sqrt(surfAlpha(s)), mat = 0.0; bool dn = valid;
+    bool valid = (surfFlags(s) & SF_VALID) != 0u, replaced = q.y > 0.0 && (RT.denoiser != DN_OIDN3 || !valid || ((surfFlags(s) & (SF_LIT | SF_LIT_NEAR)) != SF_LIT || surfAlpha(s) < 0.0025) && unpackHalf2x16(s.dsLum).x < 0.05); /* OIDN 3: only mirrors and clear glass, not the coat that a lot picked */ vec3 eye = s.P - g.D * s.t, P = s.P, N = unpackN(s.N), Pp = prevPlace(i, s); float rough = sqrt(surfAlpha(s)), mat = 0.0; bool dn = valid;
     if (valid) { D = V4(RT.lit + 32ul * uint64_t(i)).v; L = V4(RT.lit + 32ul * uint64_t(i) + 16ul).v; }
     // The light of the surface itself and what the sharp ray brings have different colours and neighbours: each gets a channel of its own, demodulated by its own albedo. The guides come from the stronger one (rt_gbuf).
     vec3 own = valid ? unpackE5(g.dAlb) + unpackE5(g.sAlb) : vec3(0), a = max(sf(at, FS_ALBEDO).rgb, vec3(0.02));
