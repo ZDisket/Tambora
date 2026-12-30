@@ -78,6 +78,13 @@ static std::vector<uint32_t> quadTable() {
     return out;
 }
 
+// How long the light samples a pixel keeps from frame to frame may live, in frames. Long, there is less noise, but it stands still: every denoiser takes it for something the picture shows,
+// and leaves blotches (Quality, camera on the move, error of the denoised picture with 20 and 10 frames -> 1: Classroom 4.7 -> 3.8, Barbershop 4.7 -> 3.8, Open Image Denoise's full model 5.3 -> 3.7).
+static void rtCaps(RtFrame& rf, bool denoised, bool changed) {
+    rf.capDI = denoised ? 1 : changed ? 4 : 20; rf.capGI = denoised ? 1 : changed ? 3 : 10;
+    if (const char* e = std::getenv("TAMBORA_CAPS")) { unsigned d, g; if (std::sscanf(e, "%u,%u", &d, &g) == 2) { rf.capDI = d; rf.capGI = g; } } // for measurements
+}
+
 static uint32_t restirOptions(uint32_t flags) {
     if (const char* e = std::getenv("TAMBORA_RESTIR")) return uint32_t(std::strtoul(e, nullptr, 0)) & (RX_QUADS | RX_DUP);
     return ((flags & RTS_COMPAT) ? RX_QUADS : 0u) | ((flags & RTS_DUP) ? RX_DUP : 0u);
@@ -276,7 +283,7 @@ void Renderer::rtSample() {
         f_.jitter = set_.antialiasing == 0 ? vec2{0, 0} : vec2{hal(2, q), hal(3, q)}; f_.shutterTime = 0; if (S.age == 0) { S.camPrev = f_.cam.toWorld; S.w2cPrev = f_.worldToCam; S.frustumPrev = f_.cam.frustum; S.jitterPrev = f_.jitter; }
         f_.cam.toWorldPrev = S.camPrev; f_.worldToCamPrev = S.w2cPrev; f_.cam.frustumPrev = S.frustumPrev; // the history belongs to the last picture rendered here, whatever the host calls the previous one
         rf.surfPrev = S.surf[old].addr; rf.diPrev = S.di[old].addr; rf.giPrev = S.gi[old].addr; rf.sfilm = S.sfilm.addr; rf.lit = S.lit.addr; rf.cache = S.cache.addr; rf.cacheAcc = S.cacheAcc.addr; rf.color = S.color.addr; rf.taa = S.taa[cur].addr; rf.taaPrev = S.taa[old].addr;
-        rf.jitterPrev = S.jitterPrev; rf.cacheMin = 16; rf.cellPx = 12; rf.taaAlpha = 0.06f; { static const char* e = std::getenv("TAMBORA_TAA_ALPHA"); if (e) rf.taaAlpha = (float)std::atof(e); } /* for measurements */ rf.frame = S.seq; rf.age = S.age; rf.capDI = changed ? 4 : 20; rf.capGI = changed ? 3 : 10; rf.tailMod = S.age < 4 ? 1 : 4; rf.cacheMask = (1u << CACHE_BITS) - 1; rf.cacheCap = changed ? 256 : 2048; rf.denoiser = S.denoiser; rf.film = film_.addr; rf.filmStride = f_.filmStride; rf.filmPasses = f_.filmPasses;
+        rf.jitterPrev = S.jitterPrev; rf.cacheMin = 16; rf.cellPx = 12; rf.taaAlpha = 0.06f; { static const char* e = std::getenv("TAMBORA_TAA_ALPHA"); if (e) rf.taaAlpha = (float)std::atof(e); } /* for measurements */ rf.frame = S.seq; rf.age = S.age; rtCaps(rf, S.denoiser != DN_NONE, changed); rf.tailMod = S.age < 4 ? 1 : 4; rf.cacheMask = (1u << CACHE_BITS) - 1; rf.cacheCap = changed ? 256 : 2048; rf.denoiser = S.denoiser; rf.film = film_.addr; rf.filmStride = f_.filmStride; rf.filmPasses = f_.filmPasses;
         rf.imgMv = S.slot[RtState::Mv]; rf.imgNr = S.slot[RtState::Nr]; rf.imgZ = S.slot[RtState::Z]; rf.imgDiff = S.slot[RtState::Diff]; rf.imgSpec = S.slot[RtState::Spec]; rf.imgODiff = S.slot[RtState::ODiff]; rf.imgOSpec = S.slot[RtState::OSpec]; rf.imgConf = S.slot[RtState::Conf];
         // A picture of several frames after a change (animation): what the frames before gathered under other light may count for no more than this picture adds, and never for more than
         // a quarter of a full history, or light and shadows trail. Only where an object or a lamp went elsewhere: a mesh in a new pose restarts its own pixels (rt_change) (toys animation, 8 frames per picture: error 2.4 without a limit, 1.0 with; at 32 frames 1.5 without).
@@ -308,7 +315,7 @@ void Renderer::rtSample() {
     }
     // A fresh frame cannot contain temporal copies. Never read a map across
     // resize, reset, a skipped frame or a disabled-to-enabled transition.
-    const bool dup = (options & RX_DUP) && (rf.flags & (RTF_HIST_DI | RTF_HIST_GI));
+    const bool dup = (options & RX_DUP) && (rf.flags & (RTF_HIST_DI | RTF_HIST_GI)) && std::max(rf.capDI, rf.capGI) > 1; // (it shortens long histories)
     if (dup && S.dupMade) rf.restir |= RX_DUP;
     S.dupMade = dup;
     std::mt19937 rng(rf.frame * 7919u + set_.seed * 104729u + 1); for (uint32_t k = 0; k < RT_PAIRINGS; k++) rf.pairXf[k] = {uint32_t(rng() % RT_PAIR_SIZE), uint32_t(rng() % RT_PAIR_SIZE), uint32_t(rng() % 8), uint32_t((rng() % (RT_PAIR_TILES / 2)) * 2 + k)};
