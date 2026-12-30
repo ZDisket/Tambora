@@ -16,6 +16,7 @@ Tambora 0.1.0. If you run into something that is not listed here, please [open a
 - The first render of a scene can take a minute or more, and the 3D view stays empty for as long: Metal compiles the large ray tracing shaders from source. It keeps them for later.
 - Two renders with the same seed can differ in a few pixels (at most 170 of a picture, by up to 0.012, in a scene with glass and transparency). We do not know why yet.
 - Open Image Denoise 3 runs without fast matrices here (about 0.1 to 0.2 s per Full HD picture on an M5 Max). *Fast Animation* uses it, the 3D view uses NRD.
+- *Stop Clean Pixels Early* saves less here. From 64 samples on the denoiser itself should say which pixels are clean, but on macOS it cannot read our GPU memory. Single pictures use the estimate instead, and animations take every sample. The pictures are not worse.
 - `TAMBORA_TIMINGS` shows wrong times: the time stamps of the driver cannot be used.
 
 ## Hangs and crashes
