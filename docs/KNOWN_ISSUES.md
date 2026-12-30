@@ -8,6 +8,16 @@ Tambora 0.1.0. If you run into something that is not listed here, please [open a
 - **This version on a real Windows PC.** Earlier versions ran on Windows with an RTX 3080 Ti. This one was tried with the Windows version of Blender under Wine on Linux.
 - Several monitors and high-resolution (HiDPI) displays.
 
+## macOS (experimental)
+
+- Tried on one machine only: M5 Max, macOS 27.2.1, Blender 5.3.1.
+- Ray tracing needs a draft version of the KosmicKrisp driver, see [Building Tambora](BUILDING.md#macos-experimental). With a released driver every quality renders as Raster.
+- Final renders are about as fast as Cycles in simple scenes: Classroom at 960 x 540, denoised, takes about 2 s in both, *Quality* with 32 samples and Cycles with 64. With many large materials and subsurface scattering, *Quality* is slower than Cycles; *Speed* or *Ultra Speed* is the better choice there.
+- The first render of a scene can take a minute or more, and the 3D view stays empty for as long: Metal compiles the large ray tracing shaders from source. It keeps them for later.
+- Two renders with the same seed can differ in a few pixels (at most 170 of a picture, by up to 0.012, in a scene with glass and transparency). We do not know why yet.
+- Open Image Denoise 3 runs without fast matrices here (about 0.1 to 0.2 s per Full HD picture on an M5 Max). *Fast Animation* uses it, the 3D view uses NRD.
+- `TAMBORA_TIMINGS` shows wrong times: the time stamps of the driver cannot be used.
+
 ## Hangs and crashes
 
 - All reproducible hangs we know of are fixed. One was never explained: a Barbershop render on 20 December that did not happen again in 840 further renders.

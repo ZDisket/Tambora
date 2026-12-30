@@ -59,7 +59,12 @@ private:
     std::unordered_map<uint64_t, State> state_; // persists across execute(): hazards between submissions stay covered
     VkQueryPool qp_ = VK_NULL_HANDLE;
     std::vector<Timing> timings_;
+#ifdef __APPLE__
+    static constexpr uint32_t kMaxQueries = 4096; // Metal's counter heaps hold no more
+#else
     static constexpr uint32_t kMaxQueries = 16384; // 32 samples of 25 bounces
+#endif
+    bool timed(size_t passes) const { return timing && qp_ && passes * 2 <= kMaxQueries; }
 };
 
 // Pipelines -----------------------------------------------------------------------------------------------------------

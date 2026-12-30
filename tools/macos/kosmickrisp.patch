@@ -1,0 +1,65 @@
+KosmicKrisp for Tambora, on top of Mesa merge request 43303 (d872f93c). Two changes:
+1. Keep KK_WORKAROUND_2 on macOS 27. Metal no longer crashes on `while (true)`, but on 27.2.1 (M5 Max) it miscompiles some of these loops: energy goes
+   missing (a closed furnace gives 0.94 instead of 1.00) and pictures change from run to run.
+2. Safe instead of fast math. With fast math two variants of one shader round differently, so renders with the same seed differ. No measurable cost.
+
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 6250317a..79ceab01 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -261,7 +261,10 @@ kk_parse_device_environment_options(struct kk_device *dev)
+ 
+    /* Workarounds resolved on macOS 27 */
+    if (ns_is_os_version_at_least(27, 0, 0)) {
+-      dev->disabled_workarounds |= BITFIELD64_MASK(7);
++      /* Not 2: macOS 27.2.1 no longer crashes on endless loops, but on M5 Max
++       * it miscompiles some of them, and results change from run to run. */
++      dev->disabled_workarounds |=
++         BITFIELD64_MASK(7) & ~BITFIELD64_BIT(2);
+       dev->disabled_workarounds |= BITFIELD64_BIT(12);
+    }
+ }
+diff --git a/src/kosmickrisp/vulkan/kk_ray_tracing_pipeline.c b/src/kosmickrisp/vulkan/kk_ray_tracing_pipeline.c
+index 3b0cf10e..975f4078 100644
+--- a/src/kosmickrisp/vulkan/kk_ray_tracing_pipeline.c
++++ b/src/kosmickrisp/vulkan/kk_ray_tracing_pipeline.c
+@@ -453,7 +453,7 @@ kk_rt_pipeline_create(struct kk_device *dev, struct vk_pipeline_cache *cache,
+    struct kk_shader *shader = (struct kk_shader *)shaders_out[raygen_index];
+ 
+    pipeline->library = mtl_new_library(dev->mtl_compiler_handle,
+-                                       shader->msl_code, MTL_MATH_MODE_FAST,
++                                       shader->msl_code, MTL_MATH_MODE_SAFE,
+                                        MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
+ 
+    if (!pipeline->library) {
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index c4557d99..daefe3f8 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -1291,7 +1291,7 @@ kk_compile_compute_pipeline(struct kk_device *device,
+                             mtl_compute_pipeline_state **pipe)
+ {
+    mtl_library *library = mtl_new_library(
+-      device->mtl_compiler_handle, data->code, MTL_MATH_MODE_FAST,
++      device->mtl_compiler_handle, data->code, MTL_MATH_MODE_SAFE,
+       MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
+    if (library == NULL)
+       return VK_ERROR_INVALID_SHADER_NV;
+@@ -1536,7 +1536,7 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+ 
+    const struct msl_compile_data *vs_data = &vs->msl_data[vs_stage];
+    mtl_library *vertex_library = mtl_new_library(
+-      device->mtl_compiler_handle, vs_data->code, MTL_MATH_MODE_FAST,
++      device->mtl_compiler_handle, vs_data->code, MTL_MATH_MODE_SAFE,
+       MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
+    if (vertex_library == NULL)
+       return VK_ERROR_INVALID_SHADER_NV;
+@@ -1547,7 +1547,7 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+ 
+    const struct msl_compile_data *fs_data = &vs->msl_data[MESA_SHADER_FRAGMENT];
+    mtl_library *fragment_library = mtl_new_library(
+-      device->mtl_compiler_handle, fs_data->code, MTL_MATH_MODE_FAST,
++      device->mtl_compiler_handle, fs_data->code, MTL_MATH_MODE_SAFE,
+       MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
+    if (fragment_library == NULL) {
+       result = VK_ERROR_INVALID_SHADER_NV;

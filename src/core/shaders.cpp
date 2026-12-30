@@ -22,6 +22,9 @@
 #include <thread>
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <pthread.h>
+#include <unistd.h>
 #else
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -197,6 +200,9 @@ static bool generalMayStart() { return gForeground.load() == 0 && nowMs() >= gQu
 #ifdef __linux__
 static void onExit(int status, void*) { gExiting = true; if (gRunning.load() > 0) { std::fflush(nullptr); _exit(status); } }
 static void guardExit() { static std::atomic<int> n{0}; if (n.fetch_add(1) < 4) on_exit(onExit, nullptr); } // again after the first compiles: the driver loads its compiler late
+#elif defined(__APPLE__)
+static void onExit() { gExiting = true; if (gRunning.load() > 0) { std::fflush(nullptr); _exit(0); } } // atexit does not tell the status
+static void guardExit() { static std::atomic<int> n{0}; if (n.fetch_add(1) < 4) std::atexit(onExit); }
 #else
 static void onExit() { gExiting = true; if (gRunning.load() > 0) TerminateProcess(GetCurrentProcess(), 0); }
 static void guardExit() {
@@ -273,6 +279,8 @@ static uint64_t systemMemory() {
 static void lowerPriority() {
 #ifdef _WIN32
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__APPLE__)
+    pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, -15); // behind the host's threads, but not QOS_CLASS_UTILITY: Metal's compiler takes the class over and then needs 2.7 times as long
 #else
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10); // Linux: per thread
 #endif

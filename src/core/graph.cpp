@@ -38,7 +38,7 @@ UseInfo info(Use u) {
 
 Graph::Graph(Gpu& g) : g_(g) {
     VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO}; qi.queryType = VK_QUERY_TYPE_TIMESTAMP; qi.queryCount = kMaxQueries;
-    VKC(vkCreateQueryPool(g.dev, &qi, nullptr, &qp_));
+    if (vkCreateQueryPool(g.dev, &qi, nullptr, &qp_) != VK_SUCCESS) { qp_ = VK_NULL_HANDLE; logf("no room for time stamps: passes are not timed"); }
 }
 Graph::~Graph() { if (qp_) vkDestroyQueryPool(g_.dev, qp_, nullptr); }
 
@@ -100,7 +100,7 @@ void Graph::execute() {
     flush();
     auto passes = std::move(passes_); passes_.clear(); const bool keep = keepNext_; keepNext_ = false;
     if (passes.empty()) return;
-    const double most = longest(); const size_t n = passes.size(); const bool ts = timing && n * 2 <= kMaxQueries; const auto [entry, fresh] = took_.try_emplace(n, guess_ * n); double& last = entry->second;
+    const double most = longest(); const size_t n = passes.size(); const bool ts = timed(n); const auto [entry, fresh] = took_.try_emplace(n, guess_ * n); double& last = entry->second;
     const size_t parts = std::max<size_t>(last > most ? std::min(n, size_t(2 * last / most)) : 1, fresh && n >= 8 ? 8 : 1); const bool cut = parts > 1; // never seen: the guess can be wrong by ten times (a meadow in Raster: 532 ms in one piece, on an RTX 5090)
     using clk = std::chrono::steady_clock; auto ms = [](clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }; double took = 0;
     if (!keep || cut) {
@@ -121,13 +121,13 @@ void Graph::execute() {
 }
 
 bool Graph::replay(uint64_t key) {
-    if (kept_.empty() || key != keptKey_ || keptTs_ != (timing && kept_.size() * 2 <= kMaxQueries)) return false;
+    if (kept_.empty() || key != keptKey_ || keptTs_ != timed(kept_.size())) return false;
     flush(); const auto t0 = std::chrono::steady_clock::now(); run(&keptCb_, 1, kept_, keptTs_, 1, 0, kept_.size()); state_ = keptState_; if (keptTs_) addTimes(kept_, 1); const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     runMs += ms; took_[kept_.size()] = ms; if (ms > longest()) kept_.clear(); return true; // too long for one piece by now: recorded anew next time
 }
 
 bool Graph::chain(uint64_t key, const std::vector<Write>& writes) {
-    if (kept_.empty() || key != keptKey_ || keptTs_ != (timing && kept_.size() * 2 <= kMaxQueries)) return false;
+    if (kept_.empty() || key != keptKey_ || keptTs_ != timed(kept_.size())) return false;
     const size_t n = chain_.size() / 2; if (before_.size() <= n) before_.push_back(g_.commandBuffer());
     g_.record(before_[n], VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, [&](VkCommandBuffer c) { Gpu::barrierAll(c); for (auto& w : writes) vkCmdUpdateBuffer(c, w.dst, w.at, w.data.size() * 4, w.data.data()); }); // the kept frame starts with a barrier for everything
     chain_.push_back(before_[n]); chain_.push_back(keptCb_); state_ = keptState_; return true;
