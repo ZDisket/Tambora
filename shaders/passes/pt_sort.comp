@@ -11,7 +11,11 @@ layout(local_size_x = 64) in;
 shared uint part[64];
 // atomicAdd(array[key], 1) with one atomic for all threads of the subgroup that have the same key, for up to 4 keys: most paths share a few materials
 uint add(uint64_t a, uint key) {
-    for (uint k = 0u; k < 4u; k++) if (subgroupBroadcastFirst(key) == key) { uint o = subgroupExclusiveAdd(1u), n = subgroupAdd(1u), b = 0u; if (subgroupElect()) b = atomicAdd(RwU32(a + 4ul * key).v, n); return subgroupBroadcastFirst(b) + o; }
+    // Everything that needs the whole subgroup comes before the way out of the loop: a block that always leaves it may run after the loop, together with the threads that left in another round (seen on Metal)
+    for (uint k = 0u; k < 4u; k++) {
+        const uint first = subgroupBroadcastFirst(key); const uvec4 same = subgroupBallot(first == key); uint b = 0u; if (subgroupElect()) b = atomicAdd(RwU32(a + 4ul * first).v, subgroupBallotBitCount(same));
+        b = subgroupBroadcastFirst(b); if (first == key) return b + subgroupBallotExclusiveBitCount(same);
+    }
     return atomicAdd(RwU32(a + 4ul * key).v, 1u);
 }
 void main() { // p[0] hits, p[2] queue in, p[3] counters, p[4] queue out, p[5] key per queue entry, p[6] count[256], next[256]
