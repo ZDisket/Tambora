@@ -71,7 +71,7 @@ void body(BSDF_REF Bsdf b) {
         }
     }
     if ((RT.flags & RTF_REALTIME) != 0u) { // real time: light beyond x2 comes from the cache ; one pixel in tailMod sends a ray that keeps the cache filled
-        vec3 d, sp, n; float r; bsdfAlbedo(b, wo, d, sp, r, n); x.pad = packE5(min(d + sp, vec3(1))); uvec2 q = uvec2(i % F.width, i / F.width);
+        vec3 d, sp, n; float r; bsdfAlbedo(b, wo, d, sp, r, n); d += sp; x.pad = packE5(maxc(d) > 1.5 ? min(d, vec3(64)) : min(d, vec3(1))); /* a coat of weight 50 gives back more than it gets, as in Cycles; others only by the error of the fit */ uvec2 q = uvec2(i % F.width, i / F.width);
         if (RT.tailMod <= 1u || hash2(q.x, q.y) % RT.tailMod == RT.frame % RT.tailMod) {
             x.Td = packC(vec3(1)); p.T = vec3(1); p.D = sampleCosine(rand2(g), s.Ng); p.O = offsetOrigin(s.P, s.Ng, p.D); p.pdf = max(dot(p.D, s.Ng), 1e-4) * INV_PI; p.depths = 2u | 2u << 6; p.flags = PF_DIFFUSE | PF_REFLECT | CAT_DIFFUSE << CAT_SHIFT | PS_AUX_DONE | PS_DIFFUSE_SEEN | receiver << RECEIVER_SHIFT; p.tmin = fibreExit(s.inst, s.prim, s.bary, s.Ng, p.D, s.time); p.width = s.coneWidth; p.spread = 0.25; p.minPdf = p.pdf; PathBuf(pc.p[6] + SZ_PATH * i).p = p; push(CNT_TAIL, pc.p[7], i);
         }

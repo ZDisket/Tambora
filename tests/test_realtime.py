@@ -164,6 +164,17 @@ def coat(g, e):
     sheet(RES / 'coat.png', items, 5, 'Clear coat in real time')
 
 @part
+def coat_floor(g, e):
+    """A coat of weight 50 throws more light on the floor than it gets (issue 2 on GitHub); the light passed on at the second surface was cut at 1, and the floor stayed dark.
+    Real time still reaches only a part of the glow of tier 3 close to the ball (docs/KNOWN_ISSUES_LOG.md, 30 Dec 2026): the lower limit guards that part, it is not the goal"""
+    items = []; W = 256; q = np.s_[int(W * .54):int(W * .66), int(W * .3):int(W * .7)]
+    def floor(c): s = Scene(e); s.add(s.mesh(*sphere(48)), s.material(base=(.8, .8, .8), roughness=.5, coat=c, coat_roughness=.03), T(0, 0, 1)); s.add(s.mesh(*quad(6)), s.material(base=(.8, .8, .8), roughness=1, specular=0)); s.world((.5, .5, .5), 1.); s.camera((0, -7, 3.2), (0, -1.2, .4), 40, 1.); return s
+    r = [truth(floor(c), W, W, 256, clampIndirect=10)[0] for c in (0., 50.)]; up = float((r[1] - r[0])[q].mean()); items.append(('floor before a coat of weight 50: tier 3', r[1]))
+    for k in (1, 2):
+        v = [still(floor(c), 32, W, W, tier=k, denoiser=10, clampIndirect=10) for c in (0., 50.)]; items.append((f'tier {k}', v[1])); f = float((v[1] - v[0])[q].mean()) / up; g.check(f'a coat of weight 50 lights the floor before it, tier {k}', up > .2 and .2 < f < 1.4, f'{f:.3f} of the added light in tier 3 ({up:.3f})')
+    sheet(RES / 'coat_floor.png', items, 3, 'Floor before a coat of weight 50')
+
+@part
 def bend(g, e):
     """A mesh that takes a new pose in every frame (a character, cloth) keeps its history: a patterned board whose points move looks as good as the same board moved as an object"""
     items = []; W = 256; N = 10; n = 24; u = np.linspace(-1, 1, n + 1); X, Y = np.meshgrid(u, u); v = np.stack([X, Y, 0 * X], -1).reshape(-1, 3); a = (np.arange(n)[:, None] * (n + 1) + np.arange(n)).reshape(-1)
