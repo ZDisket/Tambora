@@ -31,7 +31,7 @@ void Renderer::takeBuffers(Renderer& old) {
 void Renderer::release() {
     freeShadows(); freeCamCull();
     for (auto& b : history_) g_.destroy(b);
-    for (auto* G : {&past_, &pastClean_}) for (auto& b : G->buf) g_.destroy(b); for (Buffer* b : {&poses_, &midTable_, &sharp_[0], &sharp_[1]}) g_.destroy(*b);
+    for (auto* G : {&past_, &pastClean_}) for (auto& b : G->buf) g_.destroy(b); for (Buffer* b : {&poses_, &midTable_, &sharp_[0], &sharp_[1], &seen_[0], &seen_[1], &change_}) g_.destroy(*b);
     validHistory_ = filtered_ = past_.valid = pastClean_.valid = false;
     g_.destroy(stage_); for (Buffer& b : g_.passStage) if (b.size > (128u << 20)) g_.destroy(b); std::vector<float>().swap(readback_);
     for (Buffer* b : pixelBuffers()) g_.destroy(*b); g_.destroy(images_); g_.destroy(images3_); lean_ = false;
