@@ -90,7 +90,7 @@ static constexpr uint32_t kMagic = 0x31504254; // "TBP1"
 static fs::path u8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
 static std::string hex(uint64_t h) { char b[17]; std::snprintf(b, sizeof b, "%016llx", (unsigned long long)h); return b; }
 
-struct Device { VkDevice dev; VkPipelineLayout layout; fs::path dir; uint32_t vendor, device; uint8_t uuid[VK_UUID_SIZE]; bool named = false, control = false; };
+struct Device { VkDevice dev; VkPipelineLayout layout; fs::path dir; uint32_t vendor, device; uint8_t uuid[VK_UUID_SIZE]; bool named = false, control = false, freeze = false; };
 static std::vector<char> readFile(const Device& d, const fs::path& p) {
     std::vector<char> b; FILE* f = nullptr;
 #ifdef _WIN32
@@ -160,9 +160,14 @@ static VkShaderModule moduleOf(const Device& d, const std::string& n) { const Sp
     if (d.named) { VkDebugUtilsObjectNameInfoEXT i{VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT, nullptr, VK_OBJECT_TYPE_SHADER_MODULE, (uint64_t)m, n.c_str()}; vkSetDebugUtilsObjectNameEXT(d.dev, &i); } // messages of the validation layer name the shader, and the memory check picks shaders by it (tests/run.py --memory)
     return m; }
 
+static std::string frozen(const PipeDesc& d) { // a shader made at run time: d.shader with its specialisation constants written in (ShaderStore::freeze)
+    std::string n = d.key() + " frozen"; if (hasShader(n)) return n; const uint64_t h = shaderHash(d.shader);
+    addShader(n, fnv(d.spec.data(), d.spec.size() * 4, h ^ 0x66726f7aull), [s = findShader(d.shader), v = d.spec](std::vector<uint32_t>& w, std::string& why) { if (!ShaderStore::freeze(s.code, s.bytes / 4, v, w, why)) w.assign(s.code, s.code + s.bytes / 4); return true; }); return n; // refused: as it is, with the constants beside it
+}
+
 static VkResult create(const Device& dv, const PipeDesc& d, VkPipelineCache cache, VkPipeline* out, VkPipelineCreateFlags flags) {
     if (!d.graphics) {
-        SpecInfo sp(d.spec); VkShaderModule m = moduleOf(dv, d.shader); VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        SpecInfo sp(d.spec); VkShaderModule m = moduleOf(dv, dv.freeze && ShaderStore::freeze && !d.spec.empty() && !madeOf(d.shader) ? frozen(d) : d.shader); VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", &sp.i}; ci.layout = dv.layout; ci.flags = flags;
         const VkResult r = vkCreateComputePipelines(dv.dev, cache, 1, &ci, nullptr, out); vkDestroyShaderModule(dv.dev, m, nullptr);
         return r;
@@ -342,7 +347,7 @@ void ShaderStore::Shared::tidy(std::shared_ptr<Shared> s, fs::path root, std::u8
 }
 
 ShaderStore::ShaderStore(Gpu& g, const std::string& cacheDir) : s_(std::make_shared<Shared>()), gen_(std::make_shared<std::atomic<uint64_t>>(0)) {
-    guardExit(); s_->writtenBefore = gWritten + gSpvWritten; s_->gen = gen_; auto& dv = s_->dv; dv.dev = g.dev; dv.layout = g.pipeLayout; dv.vendor = g.props.vendorID; dv.device = g.props.deviceID; std::memcpy(dv.uuid, g.props.pipelineCacheUUID, VK_UUID_SIZE); dv.named = g.validated(); dv.control = g.caps.cacheControl;
+    guardExit(); s_->writtenBefore = gWritten + gSpvWritten; s_->gen = gen_; auto& dv = s_->dv; dv.dev = g.dev; dv.layout = g.pipeLayout; dv.vendor = g.props.vendorID; dv.device = g.props.deviceID; std::memcpy(dv.uuid, g.props.pipelineCacheUUID, VK_UUID_SIZE); dv.named = g.validated(); dv.control = g.caps.cacheControl; dv.freeze = g.caps.recordsAgain && !std::getenv("TAMBORA_NO_FREEZE");
     unsigned hw = std::thread::hardware_concurrency(); s_->calm = std::clamp(hw / 8, 1u, 4u); s_->threads = std::clamp(std::min(hw / 2, uint32_t(systemMemory() >> 31)), std::max(s_->calm, 2u), 12u); /* a compile takes up to ~0.5 GB: a quarter of the memory at most */ if (const char* t = std::getenv("TAMBORA_SHADER_THREADS")) s_->threads = std::clamp((unsigned)std::atoi(t), 1u, 32u), s_->calm = std::min(s_->calm, s_->threads);
     if (cacheDir.empty()) return;
     char id[96]; std::snprintf(id, sizeof id, "%08x_%08x_%08x_", g.props.vendorID, g.props.deviceID, g.props.driverVersion); std::string u = id; for (int i = 0; i < 16; i++) { /* all of it: the second half is another one for Blender with a window than for one without, and each refuses the files of the other */ std::snprintf(id, sizeof id, "%02x", g.props.pipelineCacheUUID[i]); u += id; }

@@ -3,6 +3,7 @@
 // the library (CMakeLists.txt, tools/shadercomp, TB_MATCOMPILE); without them the interpreter runs every material.
 #include "render/matgen.h"
 #ifdef TB_MATCOMPILE
+#include "core/shaders.h"
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/Public/ResourceLimits.h>
 #include <SPIRV/GlslangToSpv.h>
@@ -11,6 +12,7 @@
 #include <functional>
 #include <mutex>
 #include <map>
+#include <unordered_map>
 #include <set>
 #include <cstring>
 #endif
@@ -91,6 +93,16 @@ bool compileGlsl(const std::string& glsl, std::vector<uint32_t>& out, std::strin
     if (!opt.Run(w.data(), w.size(), &res, vo, false)) { why = "SPIR-V optimiser: " + msg; return false; }
     keepCalls(res, false); out = std::move(res); return true;
 }
+
+// Specialisation constants 0, 1, ... become `values`, and the optimiser runs once more (ShaderStore::freeze says what for).
+static bool freezeSpec(const uint32_t* code, size_t words, const std::vector<uint32_t>& values, std::vector<uint32_t>& out, std::string& why) {
+    std::unordered_map<uint32_t, std::vector<uint32_t>> v; for (uint32_t k = 0; k < values.size(); k++) v[k] = {values[k]};
+    spvtools::Optimizer opt(SPV_ENV_VULKAN_1_3); spvtools::ValidatorOptions vo; vo.SetScalarBlockLayout(true);
+    opt.SetMessageConsumer([&](spv_message_level_t l, const char*, const spv_position_t&, const char* m) { if (l <= SPV_MSG_ERROR && why.size() < 4096) why += std::string(m) + "\n"; });
+    opt.RegisterPass(spvtools::CreateSetSpecConstantDefaultValuePass(v)).RegisterPass(spvtools::CreateFreezeSpecConstantValuePass()).RegisterPass(spvtools::CreateFoldSpecConstantOpAndCompositePass()).RegisterPerformancePasses();
+    return opt.Run(code, words, &out, vo, false);
+}
+static const bool hooked = [] { ShaderStore::freeze = freezeSpec; return true; }();
 #else
 bool materialCompiler() { return false; }
 bool compileGlsl(const std::string&, std::vector<uint32_t>&, std::string& why) { why = "built without the material compiler"; return false; }
