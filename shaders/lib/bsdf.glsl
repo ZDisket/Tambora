@@ -68,6 +68,7 @@ struct BsdfSample { vec3 wi; vec3 f; float pdf; uint kind; float roughness; floa
 const float BSDF_CUTOFF = 1e-5;              // lobes below this weight are dropped (CLOSURE_WEIGHT_CUTOFF)
 const float ALPHA_SINGULAR = 2e-4;           // roughness 0.014; below this GGX is a mirror
 const float FILM_CUTOFF = 0.1;               // nm
+const float FRESNEL_MIN = 1e-20;             // less reflects nothing: black metal seen head-on reaches numbers below 2^-126, and Vulkan does not say what dividing by those gives
 
 void setAB(inout Lobe l, vec3 a, vec3 b) { l.c0 = packHalf2x16(a.xy); l.c1 = packHalf2x16(vec2(a.z, b.x)); l.c2 = packHalf2x16(b.yz); }
 vec3 lobeA(const Lobe l) { return vec3(unpackHalf2x16(l.c0), unpackHalf2x16(l.c1).x); }
@@ -170,7 +171,7 @@ vec3 evalGgx(const Lobe l, vec3 wo, vec3 wi, float cosO, float cosI, out float p
     vec2 al = unpackHalf2x16(l.ab); vec3 X, Y; lobeFrame(l.N, l.T, X, Y); vec3 o = vec3(dot(X, wo), dot(Y, wo), cosO), i = vec3(dot(X, wi), dot(Y, wi), cosI);
     vec3 h = o + (tr ? l.ior : 1.0) * i; float h2 = dot(h, h); if (!(h2 > 1e-14)) return vec3(0); h *= (h.z < 0.0 ? -1.0 : 1.0) * inversesqrt(h2);
     float co = min(dot(h, o), 1.0), ci = dot(h, i); if (co <= 0.0 || (tr && ci >= 0.0)) return vec3(0);
-    vec3 R, T; lobeFresnel(l, co, R, T); float r = avg3(R), t = avg3(T); if (r + t <= 0.0) return vec3(0); float pr = r / (r + t), pt = t / (r + t); // not 1 - pr: GPU division may round pr above 1
+    vec3 R, T; lobeFresnel(l, co, R, T); float r = avg3(R), t = avg3(T); if (r + t <= FRESNEL_MIN) return vec3(0); float pr = r / (r + t), pt = t / (r + t); // not 1 - pr: GPU division may round pr above 1
     float D = ggxD(h, al.x, al.y), lo = ggxLen(o, al.x, al.y), li = ggxLen(i, al.x, al.y), vis = ggxVis(lo, li, cosO, abs(cosI));
     if (tr) { float J = 4.0 * l.ior * l.ior * abs(co * ci) / h2; pdf = pt * D * J * 0.5 / (cosO + lo); return T * (D * J * vis); }
     pdf = pr * D * 0.5 / (((l.type & (LF_T | LF_FLIP)) == LF_T ? 1.0 : ggxBoundK(o, al.x, al.y)) * cosO + lo); return R * (D * vis);
@@ -240,7 +241,7 @@ bool lobeSample(const Lobe l, vec3 wo, vec3 u, vec3 Ns, out vec3 wi, out vec3 fr
     if (fam == LT_GGX) {
         if (cosO <= 0.0) return false; vec2 a = unpackHalf2x16(l.ab); lobeFrame(l.N, l.T, X, Y); vec3 o = vec3(dot(X, wo), dot(Y, wo), cosO);
         bool sing = (l.type & LF_SINGULAR) != 0u; vec3 h = sing ? vec3(0, 0, 1) : ggxSampleVndf(o, a.x, a.y, (l.type & LF_T) != 0u && !flip ? 1.0 : ggxBoundK(o, a.x, a.y), u.xy);
-        float c = clamp(dot(h, o), 0.0, 1.0); vec3 R, T; lobeFresnel(l, c, R, T); float r = avg3(R), t = avg3(T), pr = r / max(r + t, 1e-20); if (r + t <= 0.0) return false;
+        float c = clamp(dot(h, o), 0.0, 1.0); vec3 R, T; lobeFresnel(l, c, R, T); float r = avg3(R), t = avg3(T), pr = r / max(r + t, FRESNEL_MIN); if (r + t <= FRESNEL_MIN) return false;
         if (sing && flip) { wi = -wo; return true; } // smooth thin sheet: straight through
         if (u.z < pr) { w = 2.0 * c * h - o; fresnel = R / pr; if (w.z <= 0.0) return false; }
         else { float g = 1.0 / l.ior, ct = refractCos2(c, l.ior); fresnel = T / max(1.0 - pr, 1e-20); if (ct <= 0.0) return false; w = (g * c - sqrt(ct)) * h - g * o; if (w.z >= 0.0) return false; }
