@@ -99,9 +99,93 @@ def fresh_locals(data):
     return struct.pack(f"<{len(out)}I", *out)
 
 
+def switch_trees(data, least=6, leaf=3):
+    """A switch over many numbers becomes a tree of comparisons with small switches at its ends.
+
+    KosmicKrisp (Mesa's NIR) has no switch: it asks for one case after the other, and everything that is alive goes
+    through a join behind each of them. An instruction of the material interpreter passed 27 questions that way, one
+    of its math nodes up to 40 more. For code straight from the front end: no OpPhi may depend on the end of a switch."""
+    w = list(struct.unpack(f"<{len(data)//4}I", data)); ops, i = [], 5
+    while i < len(w):
+        n = w[i] >> 16; ops.append((w[i] & 0xffff, w[i + 1:i + n])); i += n
+    bound = w[3]; types = {}; tbool = None; consts = {}; first = next(k for k, (op, a) in enumerate(ops) if op == 54); head = []
+    def new():
+        nonlocal bound; bound += 1; return bound - 1
+    for op, a in ops[:first]:
+        if op == 20: tbool = a[0]
+        elif op == 21 and a[1] == 32: types[a[0]] = a[2]
+        elif op == 43 and a[0] in types: consts[(a[0], a[2])] = a[1]
+        elif op == 32: types[("ptr", a[1], a[2])] = a[0]
+    if tbool is None: return data
+    def const(t, v):
+        if (t, v) not in consts: consts[(t, v)] = new(); head.append((43, [t, consts[(t, v)], v]))
+        return consts[(t, v)]
+    def pointer(t):
+        if ("ptr", 7, t) not in types: types[("ptr", 7, t)] = new(); head.append((32, [types[("ptr", 7, t)], 7, t]))
+        return types[("ptr", 7, t)]
+    vtype = {a[1]: a[0] for op, a in ops if op in (61, 12, 80, 81, 124, 128, 130, 199, 194, 169) and len(a) > 1} # results that a selector can be
+    def redirect(block, old, to):  # every way out of the switch
+        op, a = block[-1]
+        if op == 249: a = [to if a[0] == old else a[0]]
+        elif op == 250: a = [a[0], *[to if x == old else x for x in a[1:3]], *a[3:]]
+        elif op == 251: a = [a[0], to if a[1] == old else a[1], *[to if k & 1 and x == old else x for k, x in enumerate(a[2:])]]
+        return [*block[:-1], (op, a)]
+    def goes(block):
+        op, a = block[-1]; return a[:1] if op == 249 else a[1:3] if op == 250 else [a[1], *a[3::2]] if op == 251 else []
+    def rebuild(blocks, extra):  # blocks of one function, each a list of instructions that starts with its OpLabel
+        k = len(blocks) - 1
+        while k >= 0:  # inner switches lie behind outer ones
+            b = blocks[k]; op, a = b[-1]
+            if op == 251 and b[-2][0] == 247 and vtype.get(a[0]) in types:
+                merge, default, lits = b[-2][1][0], a[1], {}
+                for v, t in zip(a[2::2], a[3::2]): lits.setdefault(t, []).append(v)
+                at = {x[0][1][0]: j for j, x in enumerate(blocks)}; end = at[merge]; heads = sorted({at[t] for t in (*lits, default) if t != merge} | {end})
+                region = {blocks[x][0][1][0]: blocks[x:y] for x, y in zip(heads, heads[1:])}
+                through = any(t in region and t != l for l, r in region.items() for x in r for t in goes(x))  # falls into another case
+                if len(lits) >= least and default not in lits and merge not in lits and not through and heads[0] == k + 1:
+                    sel = a[0]; st = vtype[sel]; cases = sorted((min(v), max(v), l) for l, v in lits.items()); other = None; tail = []
+                    if default != merge and not (len(region[default]) == 1 and region[default][0][1:] == [(249, [merge])]):
+                        other = new(); extra.append((59, [pointer(st), other, 7]))
+                    def node(cs, label, start, to):  # blocks for the cases cs, from `label` (with the instructions `start`) on; it ends with a jump to `to`
+                        cut = [j for j in range(1, len(cs)) if max(c[1] for c in cs[:j]) < cs[j][0]]; m = new()
+                        if len(cs) > leaf and cut:
+                            j = min(cut, key=lambda j: abs(2 * j - len(cs))); c, l, r = new(), new(), new()
+                            return [[(248, [label]), *start, (176, [tbool, c, sel, const(st, cs[j][0])]), (247, [m, 0]), (250, [c, l, r])], *node(cs[:j], l, [], m), *node(cs[j:], r, [], m), [(248, [m]), (249, [to])]]
+                        no = new() if other else m; out = [[(248, [label]), *start, (247, [m, b[-2][1][1]]), (251, [sel, no, *[x for c in cs for v in lits[c[2]] for x in (v, c[2])]])]]
+                        if other: out.append([(248, [no]), (62, [other, const(st, 1)]), (249, [m])])
+                        for c in cs: out += [redirect(x, merge, m) for x in region[c[2]]]
+                        return [*out, [(248, [m]), (249, [to])]]
+                    done = new() if other else merge; start = [*b[1:-2], *([(62, [other, const(st, 0)])] if other else [])]
+                    # the comparison above is OpULessThan: literals in the order of unsigned numbers
+                    new_blocks = node(cases, b[0][1][0], start, done)
+                    if other:
+                        v = new(); new_blocks += [[(248, [done]), (61, [st, v, other]), (247, [merge, 0]), (251, [v, merge, 1, default])], *region[default]]
+                    blocks[k:end] = new_blocks
+            k -= 1
+        return blocks
+    body, k = [], first
+    while k < len(ops):
+        end = next(j for j in range(k, len(ops)) if ops[j][0] == 56); fn = ops[k:end + 1]; k = end + 1
+        s = next((j for j, (op, a) in enumerate(fn) if op == 248), None)
+        if s is None: body += fn; continue
+        blocks = []
+        for op, a in fn[s:-1]:
+            if op == 248: blocks.append([])
+            blocks[-1].append((op, a))
+        extra = []; blocks = rebuild(blocks, extra); blocks[0][1:1] = extra
+        body += [*fn[:s], *[x for b in blocks for x in b], fn[-1]]
+    out = [*w[:3], bound, w[4]]
+    for op, a in [*ops[:first], *head, *body]: out += [(len(a) + 1) << 16 | op, *a]
+    return struct.pack(f"<{len(out)}I", *out)
+
+
 def optimise_fresh(out, td):
     """glslc -O in steps, with fresh_locals() before functions are inlined."""
     opt = [os.path.join(os.path.dirname(tool("glslc")), "spirv-opt"), TARGET, "--scalar-block-layout"]; mid = os.path.join(td, "m.spv")
+    with open(out, "rb") as f:
+        data = f.read()
+    with open(out, "wb") as f:
+        f.write(switch_trees(data))
     for k, passes in enumerate((("--wrap-opkill", "--eliminate-dead-branches", "--merge-return"), ("-O",))):
         r = subprocess.run([*opt, *passes, out, "-o", mid], capture_output=True, text=True)
         if r.returncode:
@@ -115,7 +199,7 @@ def optimise_fresh(out, td):
 def _compile_one(path, stage, flags, cache_dir):
     key = None
     if cache_dir:
-        key = variant_key("fresh" if FRESH else "spv", path, stage, flags, preprocess(path, stage, flags))
+        key = variant_key("fresh2" if FRESH else "spv", path, stage, flags, preprocess(path, stage, flags))
         hit = os.path.join(cache_dir, key + ".spv")
         _used.add(key + ".spv")
         if os.path.isfile(hit):
