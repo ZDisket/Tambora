@@ -15,12 +15,13 @@ struct DenoiserBackend { virtual ~DenoiserBackend() = default; virtual void reco
 enum class NrdKind { Relax, Reblur };
 // Open Image Denoise 3: from a noisy picture of w x h pixels with its guides (one buffer, laid out in rt_oidn.comp) to a clean one of W x H, with a history of its own
 struct Oidn3 {
-    Buffer in, out; uint32_t w = 0, h = 0, W = 0, H = 0; bool fast = false; virtual ~Oidn3() = default;
+    Buffer in, out; uint32_t w = 0, h = 0, W = 0, H = 0; bool fast = false, counts = false; /* counts: its network wants to know how many samples each pixel has */ virtual ~Oidn3() = default;
     virtual void resize(uint32_t w, uint32_t h, uint32_t W, uint32_t H) = 0;                       // throws when it does not fit
     virtual void record(VkCommandBuffer c, float jitterX, float jitterY, bool restart) = 0;        // reads `in`, writes `out`
 };
 uint32_t oidn3Speed(Gpu& g); // tbInfo.oidn3
-std::unique_ptr<Oidn3> makeOidn3(Gpu& g, bool fast, std::string& why); // fast: a little less exact, for the 3D view
+bool oidn3Counts(); // the network for saved animations with 8 to 32 samples is there
+std::unique_ptr<Oidn3> makeOidn3(Gpu& g, bool fast, std::string& why, bool counts = false); // fast: a little less exact, for the 3D view
 struct Oidn3Start { std::unique_ptr<Oidn3> made; std::string why; };
 std::future<Oidn3Start> startOidn3(Gpu& g, bool fast, uint32_t w, uint32_t h, uint32_t W, uint32_t H); // the same on another thread, at this size and with its kernels compiled ; needs Gpu::sideQueue
 // nullptr when the library is missing or unusable ; why: one line for the log

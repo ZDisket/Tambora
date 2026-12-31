@@ -118,6 +118,7 @@ class TamboraSceneSettings(_Knobs, bpy.types.PropertyGroup):
         ('FRAMES', 'Every Frame on Its Own', 'Each frame is rendered and denoised like a single picture: the sharpest result', 0),
         ('GATHER', 'Share Light Between Frames', 'Each frame is rendered like a single picture with a quarter of the samples, and adds the light that the frames before gathered at the same places before it is denoised. About twice as fast, with every feature; light that changes quickly follows a frame or two late. For a calm film of an interior set 64 to 256 samples: Quality averages each finished frame with the one before from 32 samples on, which calms glass and edges; small details get a little softer. Ultra Speed renders 64 samples unless you set a number, and always averages finished frames. Works with motion blur. Used with Open Image Denoise (or Auto)', 2),
         ('STEADY', 'Denoise Over Time', 'The fastest: 8 samples a frame (up to 32 where the light changes or something comes into view), and Open Image Denoise 3 removes the noise with the help of the frames before. Nearly as calm as Share Light Between Frames with 64 samples, several times faster. The finest texture gets softer. Samples: 4 for drafts, 16 for a little more detail', 4)))
+    animation_sharpness: FloatProperty(name='Sharpening', default=0.6, min=0, max=1, subtype='FACTOR', description='Denoise Over Time and Fast Animation: wins back crispness that the denoiser takes. Edges get no bright rims, and only detail that stays from frame to frame is sharpened, so noise does not flicker more. 0: off')
     restir_compatibility: BoolProperty(name='Match Similar Surfaces', default=False, description='ReSTIR direct lighting in Quality and Speed. Choose reciprocal neighbors using position and normal similarity. Can reduce noise near edges at an extra GPU cost')
     restir_duplicates: BoolProperty(name='Reduce Duplicate History', default=False, description='ReSTIR temporal reuse in Quality, Speed and Ultra Speed. Reduce the influence of samples copied across nearby pixels during motion. Acts only where the 3D view shows the picture without a denoiser. Adds a GPU pass')
     early_stop: BoolProperty(name='Stop Clean Pixels Early', default=True, description='Quality, Speed and Ultra Speed: pixels whose noise the denoiser removes take fewer samples. From 64 samples on the denoiser itself is asked early on and at half of them, also in animations: often a third faster. Below that an estimate is used, in single pictures only: up to a tenth faster. Render passes besides Combined are not denoised and get a little noisier there. Without a denoiser, in single pictures from 32 samples on: clean parts take fewer samples and noisy ones up to twice as many, for the same noise overall in up to a quarter less time')
@@ -189,7 +190,7 @@ def build(scene, view_layer, width, height, *, viewport=False, icon=False, pass_
         s.denoiser = REALTIME[os.environ['TAMBORA_FINAL_REALTIME']]  # (the library takes its own filter where NRD is missing)
         if animation and t.samples == 0: s.samples = ANIM_FRAMES  # every frame builds on the one before; the engine lets a frame without history settle for longer
     if game and animation and s.denoiser in (NONE, 2) and shares_light(t):  # denoiser 8: Open Image Denoise over the light of several frames ; the engine gives a frame without history the full count
-        s.denoiser = 12 if steady(t) else 8
+        s.denoiser = 12 if steady(t) else 8; s.upscaleSharpness = t.animation_sharpness if steady(t) else 0.
         s.minSamples = 0
         if t.samples == 0: s.samples = STEADY_SAMPLES if steady(t) else ULTRA_ANIM_FRAMES if ultra else min(ANIM_FRAMES, auto_samples(t.tier))  # Ultra Speed also averages the denoised frames
     if game and s.denoiser == NONE: s.denoiser = 3 if tier == 1 or get(cy, 'denoising_quality', 'HIGH') != 'HIGH' else 2  # few rays and a denoiser belong together, whatever the scene asks of Cycles
@@ -227,7 +228,7 @@ def film_denoiser(s, t, able):
     if able:  # samples: at most ; minSamples: every pixel. The library sees which pixels need more than that
         if s.samples < GAME_SAMPLES: s.minSamples, s.samples = s.samples, GAME_SAMPLES
         return
-    s.denoiser = 8
+    s.denoiser, s.upscaleSharpness = 8, 0.
     if t.samples == 0: s.samples = ULTRA_ANIM_FRAMES if t.tier == 'ULTRA' else ANIM_FRAMES
 
 

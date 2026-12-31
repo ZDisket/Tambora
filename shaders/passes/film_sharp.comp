@@ -1,0 +1,32 @@
+#version 460
+// Animations with Open Image Denoise 3 (Renderer::steady, src/render/gather.cpp): how much brighter or darker each pixel gets to win back the crispness that the filter took.
+// A pixel moves away from the mean around it, in the logarithm of its brightness so that exposure does not matter, and never beyond its brightest and darkest neighbour: no rims of light, and single bright pixels do not grow.
+// On its own this would make the last remains of noise flicker more. So the amount follows the surfaces from frame to frame and settles: only what stays is sharpened. film_oidn3.comp applies it.
+// p[1] the denoiser's input (guides), p[2] its output, p[3] amounts of the frame before, p[4] of this one: half amount, half depth ; u[0] 1: there is no frame before, u[1] strength (float)
+#include "lib/common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Half4In { uvec2 v; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer AmountIn { uint v; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer AmountOut { uint v; };
+uint at(ivec2 q) { q = clamp(q, ivec2(0), ivec2(F.width, F.height) - 1); return uint(q.y) * F.width + uint(q.x); }
+float kept(uint64_t a) { return unpackHalf2x16(Half4In(a).v.y).y; }
+float bright(ivec2 q) {
+    const uint i = at(q); const uint64_t n8 = 8ul * uint64_t(F.width) * F.height, a = pc.p[1] + 8ul * uint64_t(i); const uvec2 c = Half4In(pc.p[2] + 8ul * uint64_t(i)).v;
+    return log(max(dot(vec3(unpackHalf2x16(c.x), unpackHalf2x16(c.y).x) * vec3(kept(a + n8), kept(a + 2ul * n8), kept(a + 4ul * n8)), vec3(0.2126, 0.7152, 0.0722)), 0.0) + 1e-4);
+}
+float depth(uint i) { return F32(pc.p[1] + 40ul * uint64_t(F.width) * F.height + 4ul * uint64_t(i)).v; }
+void main() {
+    const ivec2 px = ivec2(gl_GlobalInvocationID.xy); if (px.x >= int(F.width) || px.y >= int(F.height)) return; const uint i = at(px); const float strength = uintBitsToFloat(pc.u[1]);
+    const float w[3] = float[3](1.0, 0.4578, 0.0439); float sum = 0.0, whole = 0.0, lo = 1e9, hi = -1e9, own = 0.0; // Gauss, 0.8 pixels
+    for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) { const float l = bright(px + ivec2(x, y)), k = w[abs(x)] * w[abs(y)]; sum += k * l; whole += k; if (max(abs(x), abs(y)) <= 1) { lo = min(lo, l); hi = max(hi, l); } if (x == 0 && y == 0) own = l; }
+    float a = clamp(own + strength * (own - sum / whole), lo, hi) - own; const float d = depth(i);
+    if (pc.u[0] == 0u) { // the amount of the same place a frame ago
+        const uvec2 m = Half4In(pc.p[1] + 32ul * uint64_t(F.width) * F.height + 8ul * uint64_t(i)).v; const vec3 mv = vec3(unpackHalf2x16(m.x), unpackHalf2x16(m.y).x); const vec2 from = vec2(px) + mv.xy; const ivec2 b = ivec2(floor(from)); const vec2 f = from - vec2(b);
+        // cubic: a linear mean of four would wash the amounts out while the camera moves
+        const vec4 X = vec4(((-0.5 * f.x + 1.0) * f.x - 0.5) * f.x, (1.5 * f.x - 2.5) * f.x * f.x + 1.0, ((-1.5 * f.x + 2.0) * f.x + 0.5) * f.x, (0.5 * f.x - 0.5) * f.x * f.x), Y = vec4(((-0.5 * f.y + 1.0) * f.y - 0.5) * f.y, (1.5 * f.y - 2.5) * f.y * f.y + 1.0, ((-1.5 * f.y + 2.0) * f.y + 0.5) * f.y, (0.5 * f.y - 0.5) * f.y * f.y);
+        float s = 0.0, k = 0.0, z = 0.0; const float was = d > 0.0 ? d + mv.z : 0.0; const bool inside = all(greaterThanEqual(from, vec2(-0.5))) && all(lessThan(from, vec2(F.width, F.height) - 0.5));
+        if (inside) for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) { const vec2 h = unpackHalf2x16(AmountIn(pc.p[3] + 4ul * uint64_t(at(b + ivec2(x, y) - 1))).v); if (d > 0.0 ? abs(h.y - was) > 0.03 * was : h.y != 0.0) continue; const float q = X[x] * Y[y]; s += q * h.x; k += q; }
+        if (k > 0.5) a = mix(clamp(s / k, lo - own, hi - own), a, mix(0.2, 0.6, smoothstep(0.0, 1.0, length(mv.xy)))); // moving pixels rely on it less: every step between pixels takes some of the crispness, and there nobody sees the flicker
+    }
+    AmountOut(pc.p[4] + 4ul * uint64_t(i)).v = packHalf2x16(vec2(a, d));
+}

@@ -48,20 +48,30 @@ std::vector<char> read(const std::string& path) {
 #endif
     return {std::istreambuf_iterator<char>(f), {}};
 }
-// The network of the filter with memory ; empty: the full one, which is in the library. Kept until the program ends, the filter reads it in place.
-// The 3D view (fast) takes C5d, the pruned one beside the library: 40 % less time for the filter. All that is saved keeps the full one. TAMBORA_OIDN3_WEIGHTS: a file for both, or "full"
-const std::vector<char>& weights(bool fast) {
-    static const std::string own = [] { std::string p;
+std::string setting(const char* name) {
 #ifdef _WIN32
-        p = win::environment(L"TAMBORA_OIDN3_WEIGHTS");
+    return win::environment(std::wstring(name, name + std::strlen(name)).c_str());
 #else
-        if (const char* e = std::getenv("TAMBORA_OIDN3_WEIGHTS")) p = e;
+    const char* e = std::getenv(name); return e ? e : "";
 #endif
-        return p; }();
-    static const std::vector<char> none; if (own == "full" || (own.empty() && !fast)) return none;
-    static const std::vector<char> d = [] { const std::string p = own.empty() ? api().folder + "oidn3_game_c5d.tza" : own; auto v = read(p); if (v.empty() && !own.empty()) throw Error(Err::Generic, "cannot read the denoiser weights " + p); if (v.empty()) logf("denoiser: no %s, the 3D view takes the full network", p.c_str()); else logf("denoiser: weights from %s, %zu bytes", p.c_str(), v.size()); return v; }(); return d;
+}
+// The networks of the filter with memory ; empty: the one in the library. Kept until the program ends, the filter reads them in place.
+// The 3D view (fast) takes C5d, the pruned one: 40 % less time for the filter. Saved animations take the one trained with 8 to 32 samples a pixel, which is told how many each pixel has (film_oidn3.comp). Both lie beside the library.
+// For measurements: TAMBORA_OIDN3_WEIGHTS, a file for all or "full", and TAMBORA_OIDN3_FILM, the same for saved animations with 8 to 32 samples
+std::vector<char> network(const std::string& own, const char* name, const char* without) {
+    if (own == "full") return {}; const std::string p = own.empty() ? api().folder + name : own; auto v = read(p);
+    if (v.empty() && !own.empty()) throw Error(Err::Generic, "cannot read the denoiser weights " + p);
+    if (v.empty()) logf("denoiser: no %s, %s", p.c_str(), without); else logf("denoiser: weights from %s, %zu bytes", p.c_str(), v.size());
+    return v;
+}
+const std::string& forAll() { static const std::string s = setting("TAMBORA_OIDN3_WEIGHTS"); return s; }
+const std::vector<char>& filmWeights() { static const std::vector<char> d = network(setting("TAMBORA_OIDN3_FILM"), "oidn3_film_spp.tza", "animations take the full network"); return d; }
+const std::vector<char>& weights(bool fast, bool counts) {
+    static const std::vector<char> none; if (counts) return filmWeights(); if (forAll().empty() && !fast) return none;
+    static const std::vector<char> d = network(forAll(), "oidn3_game_c5d.tza", "the 3D view takes the full network"); return d;
 }
 } // namespace
+bool oidn3Counts() { return api().error.empty() && forAll().empty() && !filmWeights().empty(); }
 
 struct Oidn3Impl final : Oidn3 {
     Gpu& g; void *dev = nullptr, *filter = nullptr, *shared[2] = {}; bool fresh = true;
@@ -80,7 +90,7 @@ struct Oidn3Impl final : Oidn3 {
     void allocate(uint32_t w_, uint32_t h_, uint32_t W_, uint32_t H_) { const size_t n = size_t(w_) * h_, N = size_t(W_) * H_; drop(); try { in = g.buffer(n * 44, "denoiser: noisy picture and guides"); out = g.buffer(N * 8, "denoiser: clean picture"); } catch (...) { drop(); throw; } w = w_; h = h_; W = W_; H = H_; }
     void commit() {
         const Api& A = api(); const size_t n = size_t(w) * h; shared[0] = A.NewSharedBufferFromVulkan(dev, in.buf, in.size); shared[1] = A.NewSharedBufferFromVulkan(dev, out.buf, out.size); check();
-        filter = A.NewFilter(dev, "RTViewportTemporalDenoiseUpscale"); check(); if (auto& v = weights(fast); !v.empty()) { A.SetSharedFilterData(filter, "weights", const_cast<char*>(v.data()), v.size()); check(); A.SetFilterBool(filter, "constantWeights", true); const char* m; A.GetDeviceError(dev, &m); /* else every new size prepares them again: 35 ms. Other builds of the library do not know it: no harm */ } const int H3 = FMT_HALF3_ALIGNED;
+        filter = A.NewFilter(dev, "RTViewportTemporalDenoiseUpscale"); check(); if (auto& v = weights(fast, counts); !v.empty()) { A.SetSharedFilterData(filter, "weights", const_cast<char*>(v.data()), v.size()); check(); A.SetFilterBool(filter, "constantWeights", true); const char* m; A.GetDeviceError(dev, &m); /* else every new size prepares them again: 35 ms. Other builds of the library do not know it: no harm */ } const int H3 = FMT_HALF3_ALIGNED;
         auto image = [&](const char* name, int f, size_t at, size_t step) { A.SetFilterImage(filter, name, shared[0], f, w, h, at, step, step * w); };
         image("color", H3, 0, 8); image("diffuseAlbedo", H3, 8 * n, 8); image("specularAlbedo", H3, 16 * n, 8); image("normal", H3, 24 * n, 8); image("roughness", FMT_HALF, 24 * n + 6, 8); image("motion", H3, 32 * n, 8); image("depth", FMT_FLOAT, 40 * n, 4);
         A.SetFilterImage(filter, "output", shared[1], H3, W, H, 0, 8, 8ull * W); check(); A.CommitFilter(filter); check(); fresh = true;
@@ -94,7 +104,7 @@ struct Oidn3Impl final : Oidn3 {
     }
 };
 uint32_t oidn3Speed(Gpu& g) { static std::mutex m; static VkPhysicalDevice asked = VK_NULL_HANDLE; static bool runs = false; const Api& A = api(); std::lock_guard l(m); if (A.lib && asked != g.phys) { runs = A.IsVulkanDeviceSupported(g.inst, g.phys); asked = g.phys; } return !A.lib || !runs ? 0 : g.caps.coopMatrixFast ? 2 : 1; }
-std::unique_ptr<Oidn3> makeOidn3(Gpu& g, bool fast, std::string& why) { why = api().error; if (!why.empty()) return nullptr; try { GpuTurn turn; auto o = std::make_unique<Oidn3Impl>(g, fast); o->open(g.queue); return o; } catch (const Error& e) { why = e.what(); return nullptr; } }
+std::unique_ptr<Oidn3> makeOidn3(Gpu& g, bool fast, std::string& why, bool counts) { why = api().error; if (!why.empty()) return nullptr; try { GpuTurn turn; auto o = std::make_unique<Oidn3Impl>(g, fast); o->counts = counts; o->open(g.queue); return o; } catch (const Error& e) { why = e.what(); return nullptr; } }
 std::future<Oidn3Start> startOidn3(Gpu& g, bool fast, uint32_t w, uint32_t h, uint32_t W, uint32_t H) {
     std::shared_ptr<Oidn3Impl*> o(new Oidn3Impl*(nullptr), [](Oidn3Impl** p) { delete *p; delete p; }); // a task must be copyable
     try { *o = new Oidn3Impl(g, fast); (*o)->allocate(w, h, W, H); } catch (const Error& e) { std::promise<Oidn3Start> p; p.set_value({nullptr, e.what()}); return p.get_future(); } // memory is counted on the thread of the renderer

@@ -210,7 +210,7 @@ typedef struct {
     float samplesOverMean; /* end rendering at the first adaptive check when active pixels have taken this many times the mean sample count.
                               0 disables this limit */
     uint32_t outputWidth, outputHeight; /* antialiasing 2 only: size of the finished picture, at least width x height */
-    float upscaleSharpness; /* antialiasing 2 only: 0 none to 1 strongest */
+    float upscaleSharpness; /* antialiasing 2, and denoiser 12 (there without enlarging): 0 none to 1 strongest */
 } tbSettings;
 /* passes, also bit numbers in passMask */
 enum { TB_PASS_COMBINED, TB_PASS_DEPTH, TB_PASS_NORMAL, TB_PASS_POSITION, TB_PASS_UV, TB_PASS_VECTOR, TB_PASS_OBJECT_INDEX, TB_PASS_MATERIAL_INDEX, TB_PASS_MIST,
