@@ -80,6 +80,12 @@ def main(which):
     if 'quit' in which or 'real' in which:
         with tempfile.TemporaryDirectory(prefix='tambora_quit_') as d: log = blender(here / 't_quit.py', window=True, env=dict(real, TAMBORA_CACHE=d + '/tambora', __GL_SHADER_DISK_CACHE_PATH=d), timeout=300); end = time.time()
         took = [end - float(l.split()[1]) for l in log.splitlines() if l.startswith('QUIT ')]; collect('quit', log + f"CHECK\t{'PASS' if took and took[0] < 5 else 'FAIL'}\tBlender quits without waiting for them\t{took} s\n", totals)
+    if ('clash' in which or 'real' in which) and sys.platform == 'linux':  # issue 3 on GitHub: some distributions' Blender loads log4cplus, which has std::call_once helpers of the same name
+        with tempfile.TemporaryDirectory(prefix='tambora_clash_') as d:
+            src = pathlib.Path(d) / 'clash.cpp'; src.write_text('#include <future>\nextern "C" int clash() { return std::async(std::launch::async, [] { return 1; }).get(); }\n'); so = src.with_suffix('.so')
+            subprocess.run(['g++', '-std=c++20', '-O2', '-shared', '-fPIC', str(src), '-o', str(so)], check=True); names = lambda l: {x.split()[-1].split('@')[0] for x in subprocess.run(['nm', '-D', '--defined-only', str(l)], check=True, capture_output=True, text=True).stdout.splitlines()}
+            extra = {n for n in names(real['TAMBORA_LIB']) if not n.startswith('tb')}; stand_in = any('once_flag' in n for n in names(so)); log = blender(here / 't_quit.py', 'clash', window=True, env=dict(real, TAMBORA_CACHE=d + '/tambora', LD_PRELOAD=str(so)), timeout=300)
+            collect('names of other libraries', f'CHECK\t{"PASS" if stand_in else "FAIL"}\tthe other library has the names that clash\t\nCHECK\t{"FAIL" if extra else "PASS"}\tthe library shows only the functions of tambora.h\t{len(extra)} others\n' + log, totals)
     if 'lost' in which or 'real' in which:
         with tempfile.TemporaryDirectory(prefix='tambora_lost_') as d: collect('lost card', blender(here / 't_lost.py', window=True, env=dict(real, TAMBORA_LOST_DIR=d), timeout=600), totals)
     if 'preview' in which or 'real' in which: log = blender(here / 't_preview.py', window=True, env=real, timeout=1200); collect('preview animation', log, totals); rest, wanted = re.subn(r'ERROR WANTED.*?ERROR OVER', '', log, flags=re.S); collect('panels', f'CHECK\t{"FAIL" if "Traceback" in rest or wanted != 1 else "PASS"}\tno error while drawing or rendering\t\nCHECK\tDONE\t\t', totals)
