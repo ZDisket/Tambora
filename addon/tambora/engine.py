@@ -8,7 +8,7 @@ from .export import Exporter, camera, dna, geometry, images
 from .util import NONE, Warnings, get
 
 LIVE_FRAMES = 64  # a still picture of the real-time tiers stops changing after about this many frames
-HINTS = {2: 'Out of video memory. Lower the texture limit (Simplify), hide objects, or choose a lower quality tier', 3: 'The GPU stopped responding (device lost). Render again; if it repeats, lower the samples or quality tier', 4: 'No usable Vulkan 1.3 device was found. Update the graphics driver'}
+HINTS = {2: 'Out of video memory. Lower the texture limit (Simplify), hide objects, or choose a lower quality tier', 3: 'The GPU stopped responding (device lost). Render again; if it repeats, lower the samples or quality tier', 4: 'No usable Vulkan 1.3 device was found. ' + ('Tambora needs KosmicKrisp, the Vulkan driver for Metal from Mesa, on macOS 26 or newer' if sys.platform == 'darwin' else 'Update the graphics driver')}
 
 KEEP_SHARE, KEEP_SECONDS, READ_LIMIT, OVERLAP_PIXELS = .5, 300, 64 << 20, 1 << 18  # what a still leaves in video memory for the next one: at most this part of it, for so long
 VIEW_OFF = 'This view stays off, as every edit could stop the graphics card again. To try again, switch its shading to Solid and back'

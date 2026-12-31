@@ -33,7 +33,7 @@ void Renderer::release() {
     for (auto& b : history_) g_.destroy(b);
     for (auto* G : {&past_, &pastClean_}) for (auto& b : G->buf) g_.destroy(b); for (Buffer* b : {&poses_, &midTable_}) g_.destroy(*b);
     validHistory_ = filtered_ = past_.valid = pastClean_.valid = false;
-    g_.destroy(stage_); for (Buffer& b : g_.passStage) if (b.size > (128u << 20)) g_.destroy(b); std::vector<float>().swap(readback_);
+    freeParked(); g_.destroy(stage_); for (Buffer& b : g_.passStage) if (b.size > (128u << 20)) g_.destroy(b); std::vector<float>().swap(readback_);
     for (Buffer* b : pixelBuffers()) g_.destroy(*b); g_.destroy(images_); g_.destroy(images3_); lean_ = false;
     if (visSlot_ != ~0u) { g_.removeStorageImage(visSlot_); visSlot_ = ~0u; } if (depthTex_ != ~0u) { g_.removeTexture(depthTex_, false); depthTex_ = ~0u; } g_.destroy(vis_); g_.destroy(depth_);
 }
@@ -222,7 +222,7 @@ void Renderer::indirect(const std::string& name, VkPipeline p, Push pu, uint32_t
 
 // Memory is short once the samples are taken: what only the rays need goes, and begin() makes it anew. The film stays, and what is known of the frames before
 bool Renderer::spare() {
-    if (lean_ || !paths_ || rtLive() || (done_ < set_.samples && active_)) return false; /* more samples may follow */ gr_.execute(); gr_.drop(); leanMedia_ = !!stacks_; lean_ = true; if (rt_) rt_->release(g_);
+    if (lean_ || !paths_ || rtLive() || (done_ < set_.samples && active_)) return false; /* more samples may follow */ allFilm(); freeParked(); gr_.execute(); gr_.drop(); leanMedia_ = !!stacks_; lean_ = true; if (rt_) rt_->release(g_);
     for (Buffer* b : {&wfilm_, &hits_, &paths_, &qA_, &qB_, &qC_, &keys_, &shadow_, &stacks_, &stacksNee_}) g_.destroy(*b); logf("denoiser: too little GPU memory is left, the buffers of the rays make room"); return true;
 }
 // The denoiser's pictures, colour, albedo, normal and result, are taken at the start of a render and kept for the next frame. Taken at the end they were missing when another program had filled the
@@ -314,7 +314,7 @@ void Renderer::begin(const tbSettings& s) {
     const VkDeviceSize need = px * (sc_.hasMedia() ? 240 : 160); if (aoPass && shadow_.size < need) { g_.destroy(shadow_); shadow_ = sc_.withShrink([&] { return g_.buffer(need, "shadow requests"); }); } // one more ray per pixel
     if (sc_.hasCatcher && set_.tier > 0 && !catQ_) sc_.withShrink([&] { for (Buffer* b : {&catPaths_, &catHits_}) g_.destroy(*b); catPaths_ = g_.buffer(px * 64, "catcher paths"); catHits_ = g_.buffer(px * 20, "catcher hits"); catQ_ = g_.buffer(px * 4, "catcher queue"); });
     holdDenoiser(); lapB("begin: buffers"); g_.submit([&](VkCommandBuffer c) { Gpu::barrierAll(c); vkCmdFillBuffer(c, film_.buf, 0, VK_WHOLE_SIZE, 0); if (wfilm_) vkCmdFillBuffer(c, wfilm_.buf, 0, VK_WHOLE_SIZE, 0); Gpu::barrierAll(c); });
-    done_ = 0; ring_ = 0; batch_ = 1; sBase_ = 0;
+    done_ = 0; ring_ = 0; batch_ = 1; sBase_ = 0; parked_.used = 0; parked_.parts.clear(); parked_.at = parked_.from = ~0u; parked_.off = false;
     f_ = Frame{}; sc_.fill(f_); f_.luts = luts_.addr; f_.film = film_.addr; f_.wfilm = wfilm_.addr; f_.filmStride = stride_; f_.filmPasses = (light ? 1 : 0) | (aoPass ? 2 : 0); f_.aovCount = aovs; f_.aovValueMask = s.aovValueMask; for (uint32_t k = 0; k < aovs; k++) f_.aovHash[k] = s.aovHashes ? s.aovHashes[k] : 0; f_.catcherSlot = catcherSlot; f_.shineSlot = shineSlot; f_.catcherPaths = catPaths_.addr; f_.catcherHits = catHits_.addr; f_.catcherQueue = catQ_.addr; f_.dataSlot = dataSlot; f_.normalSlot = normalSlot; f_.lightGroupSlot = groupSlot; f_.lightGroupCount = groups; f_.exposure = s.exposure > 0 ? s.exposure : 1; f_.cryptoSlot = cryptoSlot; f_.cryptoLevels = levels; f_.cryptoMask = crypto; f_.mistStart = s.mistStart; f_.mistInvDepth = s.mistDepth > 0 ? 1 / s.mistDepth : 0; f_.mistFalloff = s.mistFalloff; f_.envHidden = sc_.world.flags; f_.width = w_; f_.height = h_; f_.seed = set_.seed; f_.tier = set_.tier;
     f_.maxBounces = std::min(s.maxBounces, 62u); f_.diffuseBounces = s.diffuseBounces; f_.glossyBounces = s.glossyBounces; f_.transmissionBounces = s.transmissionBounces; f_.transparentBounces = s.transparentBounces; f_.volumeBounces = s.volumeBounces;
     if (s.flags & FR_MOTION) f_.flags |= FR_MOTION; else if (s.passMask >> TB_PASS_VECTOR & 1) f_.flags &= ~FR_MOTION; // camera-only motion ; for the Vector pass matrixNext is the next frame, not the end of the shutter
@@ -404,21 +404,22 @@ void Renderer::sssWalk(const Push& pu, const Buffer& out, const Buffer& paths, c
     }
 }
 // Follows the queued paths to their end. twin_: the twins of paths that met a shadow catcher, in a world without the other objects
-void Renderer::bounceLoop(const Buffer& hits, const Buffer& paths, const Buffer& queue) {
+void Renderer::bounceLoop(const Buffer& hits, const Buffer& paths, const Buffer& queue, uint32_t first) {
     auto R = [](const Buffer& b, Use u) { return Graph::r(b, u); }; const auto sp = vmSpec(); Push pu{}; pu.p[0] = hits.addr; pu.p[1] = paths.addr; pu.p[3] = counters_.addr;
     const bool media = sc_.hasMedia() && !twin_; // twins see no media: smoke casts its shadow on the catcher
     const bool sss = f_.flags & FR_SSS; sssAllocate();
     const bool glass = sc_.hasRefract && (f_.flags & FR_GLASS_TINTED); const Buffer *in = &queue, *out = &qB_; const uint32_t segments = std::min(f_.maxBounces, 62u) + 2 + (sc_.hasAlpha || !sc_.lights.empty() || glass ? std::min(f_.transparentBounces, 8u) : 0) + (sss ? std::min(f_.maxBounces, 4u) : 0) + (twin_ ? 1 : 0); // a twin first looks up the world behind the catcher
-    for (uint32_t b = 0; b < segments; b++) {
+    const bool wait = &paths != &parked_.paths && parks();
+    for (uint32_t b = first; b < segments; b++) {
         if (sss) { pu.p[7] = sss_.addr; pu.p[8] = sssQ0_.addr; } if (media) mediumStep(pu, *in, *out, hits, paths, pathFilm());
         // Deep bounces usually have too few paths to amortize three sort dispatches.
         // The random sequence and film slots are indexed by pixel, independent of queue order.
-        shade(*in, *out, pu, hits, paths, b < 10);
+        shade(*in, *out, pu, hits, paths, b < first + 10);
         args(0); Push sh = pu; sh.p[0] = shadow_.addr; if (sc_.emitPrograms) indirect("emission at light samples", "pt_emit.comp", sh, 1, {R(shadow_, Use::CompRW)}, sp); if (media && (sc_.mediaExtinct || std::getenv("TAMBORA_VSHADOW_ALWAYS"))) mediumShadow(sh); // media that only emit leave every shadow ray as it is (test_vol_emit)
         for (uint32_t k = media ? 1 : 0; k <= (media ? 2u : 0u); k++) { sh.u[1] = k; indirect("shadow rays", glass ? "pt_shadow.comp:GLASS" : "pt_shadow.comp", sh, 1, {R(shadow_, Use::CompR), R(pathFilm(), Use::CompRW)}, shadowSpec_); }
         if (sss && b + 1 < segments) sssWalk(pu, *out, paths, hits);
         if (b + 1 == segments) break;
-        args(1);
+        args(1); if (wait && park(b + 1, hits, paths, *out)) break;
         Push pt = pu; pt.p[2] = out->addr; pt.u[0] = 3; indirect("trace", "pt_trace.comp", pt, 3, {R(*out, Use::CompR), R(paths, Use::CompR), R(hits, Use::CompW)}, traceSpec_); std::swap(in, out);
     }
 }
@@ -436,18 +437,18 @@ Renderer::NoWait::~NoWait() { r.g_.shaders->patient = true; }
 uint32_t Renderer::samples(uint32_t count) {
     NoWait nw(*this); try { return samples_(count); } catch (const Error& e) { if (e.code == Err::NotReady) { gr_.drop(); began_ = false; } throw; } // half a frame is recorded: only begin() helps
 }
-uint32_t Renderer::samples_(uint32_t count) { usedKnown_ = false;
+uint32_t Renderer::samples_(uint32_t count) { usedKnown_ = false; parked_.one = count < 2 && set_.flags & RTS_NO_WAIT;
     if (!began_ || (lean_ && done_ < set_.samples && active_)) throw Error(Err::BadArgument, "tbRenderSamples without tbRenderBegin");
     // Path traced samples are recorded several at a time, about 40 ms of work per submission: each submission costs the CPU 1 to 3 ms, and shares the GPU with the screen.
     clean_.clear(); const bool many = set_.tier > 0 && !(f_.flags & FR_MOTION) && !(rt_ && rt_->live && set_.tier < 3); const uint32_t end = std::min(std::max(set_.samples, 1u), done_ + std::min(count, 1u << 30)); uint32_t pending = 0; std::optional<GpuTurn> turn; // from the second submission on: the first one may compile pipelines
-    auto run = [&] { if (!pending) return; const auto t = std::chrono::steady_clock::now(); gr_.execute(); const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count() / pending; batch_ = many ? std::clamp((uint32_t)(40 / std::max(ms, 0.01)), 1u, std::min(2 * batch_, kRing)) : 1; pending = ring_ = 0; if (!turn) turn.emplace(); else turn->slice(); };
+    double before = gr_.recordMs + gr_.runMs; auto run = [&] { if (!pending) return; const auto t = std::chrono::steady_clock::now(); gr_.execute(); const double spent = gr_.recordMs + gr_.runMs, ms = (g_.caps.recordsAgain ? spent - before /* a look into the queues ran most of it before (park) */ : std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count()) / pending; before = spent; batch_ = many ? std::clamp((uint32_t)(40 / std::max(ms, 0.01)), 1u, std::min(2 * batch_, kRing)) : 1; pending = ring_ = 0; if (!turn) turn.emplace(); else turn->slice(); };
     if (done_ < end && active_) filtered_ = false;
     using clk = std::chrono::steady_clock; const auto tl0 = clk::now(); const double rec0 = gr_.recordMs, run0 = gr_.runMs;
     while (done_ < std::min(end, std::max(set_.samples, 1u)) && active_) { // (spread() may take back the samples beyond the mean)
         if (swapPipelines()) gr_.forgetKept();
         const uint32_t n = waveSize(end);
         if (set_.tier > 0 && !wholePaths() && gr_.queued()) gr_.execute(); // recorded, not yet run, and there is one set of constants: setFrame would give that frame those of the next
-        setFrame(done_); if (f_.flags & FR_MOTION) sc_.buildTlas(f_.shutterTime); if (set_.tier == 0) tier0Sample(); else if (wholePaths()) pathTraceSample(n); else { rtSample(); if (f_.adapt && !base_ && gr_.queued()) gr_.execute(); /* the frame is kept and run again: the passes of adaptive() must not become part of it */ } done_ += n; pending += n; pixelSamples_ += n * activeParts_ / 2; const bool look = adaptive();
+        setFrame(done_); if (f_.flags & FR_MOTION) sc_.buildTlas(f_.shutterTime); if (set_.tier == 0) tier0Sample(); else if (wholePaths()) pathTraceSample(n); else { rtSample(); if (f_.adapt && !base_ && gr_.queued()) gr_.execute(); /* the frame is kept and run again: the passes of adaptive() must not become part of it */ } done_ += n; pending += n; pixelSamples_ += n * activeParts_ / 2; if (parked_.used && (parked_.used > parked_.room - parked_.room / 8 || (f_.adapt && done_ >= nextCheck_) || done_ >= set_.samples)) followParked(done_ - 1); const bool look = adaptive();
         if (streams_ > 1 || look || pending >= batch_) run(); else if (wholePaths()) ring_++; // the ray traced tiers have one set of constants, see Graph::chain
         if (look) adaptiveResult(); if (base_ && done_ == base_) { run(); more(); } else if (base_ && f_.adapt && done_ == 2 * base_ && done_ < set_.samples) { run(); enough(); }
     }
@@ -457,7 +458,7 @@ uint32_t Renderer::samples_(uint32_t count) { usedKnown_ = false;
     return done_;
 }
 void Renderer::end() { usedKnown_ = false; auto t = std::chrono::steady_clock::now(); auto lap = [&](const char* n) { const auto u = std::chrono::steady_clock::now(); sc_.host(n, std::chrono::duration<double, std::milli>(u - t).count()); t = u; };
-    g_.savePipelineCache(); lap("end: pipeline cache saved"); if (began_ && done_) { NoWait nw(*this); mergeParts(); denoise(); } lap("end: denoised"); }
+    g_.savePipelineCache(); lap("end: pipeline cache saved"); if (began_ && done_) { NoWait nw(*this); allFilm(); mergeParts(); denoise(); } lap("end: denoised"); }
 
 void Renderer::dataPasses() {
     if (f_.dataSlot == ~0u && f_.cryptoSlot == ~0u) return;
@@ -471,6 +472,7 @@ void Renderer::dataPasses() {
 
 // The view stays valid until the next resolve. Keep adaptive scratch in device memory.
 const float* Renderer::resolveView(uint32_t a, uint32_t b, uint32_t mode, std::vector<float>& fallback, uint64_t images) {
+    allFilm();
     const size_t n = (size_t)w_ * h_; Push pu{}; pu.p[0] = resolve_.addr; pu.p[1] = images; pu.u[1] = a; pu.u[2] = b; pu.u[3] = mode; pu.u[4] = rtLive() ? 1 : done_; std::vector<Graph::Ref> u = {Graph::r(film_, Use::CompR), Graph::r(resolve_, Use::CompW)}; if (adapt_) u.push_back(Graph::r(adapt_, Use::CompR));
     const size_t bytes = n * 16;
     if (!stage_ && bytes <= (256u << 20)) stage_ = g_.buffer(bytes, "film readback", Mem::Readback);
@@ -530,7 +532,7 @@ void Renderer::readHost(uint32_t pass, uint32_t ch, float* out) {
 
 // All passes in one submission, packed by the GPU to the channels the caller wants; passes that are zero everywhere are not moved at all.
 void Renderer::readPasses(uint32_t count, const uint32_t* passes, const uint32_t* channels, const float** data, int* status) {
-    if (!began_) throw Error(Err::BadArgument, "bad pass request"); const auto t0 = std::chrono::steady_clock::now(); const size_t n = (size_t)w_ * h_; std::vector<PassSource> src(count); bool look = false; auto canBeZero = [&](uint32_t i) { const PassSource& s = src[i]; return !s.host && (s.mode == 0 || s.mode == 2 || s.mode == 6) && !s.post && s.from + channels[i] <= 3; };
+    if (!began_) throw Error(Err::BadArgument, "bad pass request"); allFilm(); const auto t0 = std::chrono::steady_clock::now(); const size_t n = (size_t)w_ * h_; std::vector<PassSource> src(count); bool look = false; auto canBeZero = [&](uint32_t i) { const PassSource& s = src[i]; return !s.host && (s.mode == 0 || s.mode == 2 || s.mode == 6) && !s.post && s.from + channels[i] <= 3; };
     for (uint32_t i = 0; i < count; i++) { data[i] = nullptr; status[i] = 0; if (!channels[i]) throw Error(Err::BadArgument, "bad pass request"); try { src[i] = passSource(passes[i], channels[i]); if (channels[i] > 4 && !src[i].host) throw Error(Err::BadArgument, "a pass has at most 4 channels"); look |= canBeZero(i); } catch (const Error& e) { status[i] = (int)e.code; } }
     look &= count > 1 && stride_ <= 128; // a single pass is read faster than it is looked at
     if (look && !usedKnown_) {

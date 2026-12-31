@@ -13,7 +13,7 @@
 #endif
 namespace tb {
 namespace {
-enum { DEV_CPU = 1, FMT_FLOAT3 = 3, QUALITY_BALANCED = 5, QUALITY_HIGH = 6, ERR_OOM = 4, MEMORY_OPAQUE_FD = 1, MEMORY_OPAQUE_WIN32 = 4 };
+enum { DEV_CPU = 1, DEV_METAL = 5, FMT_FLOAT3 = 3, QUALITY_BALANCED = 5, QUALITY_HIGH = 6, ERR_OOM = 4, MEMORY_OPAQUE_FD = 1, MEMORY_OPAQUE_WIN32 = 4 };
 #ifdef _WIN32
 constexpr int MEMORY_KIND = MEMORY_OPAQUE_WIN32;
 #else
@@ -31,7 +31,12 @@ void* openLib(const std::string& p) { return (void*)LoadLibraryExW(win::wide(p).
 void* sym(void* l, const char* n) { return (void*)GetProcAddress((HMODULE)l, n); }
 std::string ownDir() { std::string d = win::moduleDirectory(); if (d.empty()) return "."; d.pop_back(); return d; }
 #else
+#ifdef __APPLE__
+const char *kLib = "libOpenImageDenoise.dylib", *kSep = "/";
+#define RTLD_DEEPBIND 0 // every library keeps to its own symbols here (two-level namespace)
+#else
 const char *kLib = "libOpenImageDenoise.so.2", *kSep = "/";
+#endif
 // DEEPBIND: Blender has its own copy of the library loaded; ours must not resolve into it
 void* openLib(const std::string& p) { return dlopen(p.c_str(), RTLD_NOW | RTLD_LOCAL | (p.find('/') == std::string::npos ? 0 : RTLD_DEEPBIND)); }
 void* sym(void* l, const char* n) { return dlsym(l, n); }
@@ -53,7 +58,7 @@ bool load(std::string& why) {
 #else
         loaded = dlopen(kLib, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
 #endif
-    if (e && *e) { const std::string p = e; if (p.find(".so") != std::string::npos || p.find(".dll") != std::string::npos) at = {p}; else for (const char* d : {"", "lib", "bin"}) at.push_back(p + kSep + d + (*d ? kSep : "") + kLib); }
+    if (e && *e) { const std::string p = e; if (p.find(".so") != std::string::npos || p.find(".dll") != std::string::npos || p.find(".dylib") != std::string::npos) at = {p}; else for (const char* d : {"", "lib", "bin"}) at.push_back(p + kSep + d + (*d ? kSep : "") + kLib); }
     else { const std::string d = ownDir() + kSep; at = {d + kLib, d + "oidn" + kSep + "lib" + kSep + kLib, kLib}; } // the Linux release finds its parts through $ORIGIN/../lib, so its folder must be called lib
     if (loaded) { A.lib = loaded; A.path = std::string(kLib) + ", already loaded"; } else for (auto& p : at) if ((A.lib = openLib(p))) { A.path = p; break; }
     if (!A.lib) { why = std::string("Open Image Denoise was not found (") + (e && *e ? "TAMBORA_OIDN=" + std::string(e) : std::string("no ") + kLib + " in the add-on's lib folder") + ")"; return false; }
@@ -69,7 +74,12 @@ void Denoiser::close() { if (dev_) A.ReleaseDevice(dev_); dev_ = nullptr; }
 Denoiser::~Denoiser() { close(); }
 bool Denoiser::open(bool cpu) {
     if (dev_ && cpu_ == cpu) return true; close(); const char* m = nullptr; A.GetDeviceError(nullptr, &m); // forget old errors
-    dev_ = cpu ? A.NewDevice(DEV_CPU) : A.NewDeviceByUUID(g_.uuid); if (!dev_) { A.GetDeviceError(nullptr, &m); error_ = m ? m : "no device"; return false; }
+#ifdef __APPLE__
+    dev_ = A.NewDevice(cpu ? DEV_CPU : DEV_METAL); // Metal devices have no UUID to compare, and Apple silicon has one graphics card
+#else
+    dev_ = cpu ? A.NewDevice(DEV_CPU) : A.NewDeviceByUUID(g_.uuid);
+#endif
+    if (!dev_) { A.GetDeviceError(nullptr, &m); error_ = m ? m : "no device"; return false; }
     if (cpu) A.SetDeviceBool(dev_, "setAffinity", false); // the threads belong to the host application
     A.CommitDevice(dev_); if (A.GetDeviceError(dev_, &m)) { error_ = m ? m : "device error"; close(); return false; }
     static const char* kind[] = {"?", "CPU", "SYCL", "CUDA", "HIP", "Metal"}; const int t = A.GetDeviceInt(dev_, "type"), v = A.GetDeviceInt(dev_, "version"); cpu_ = cpu;

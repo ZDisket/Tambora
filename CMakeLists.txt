@@ -60,6 +60,10 @@ else()
 endif()
 if(WIN32)
   target_link_options(tambora PRIVATE -static -static-libgcc -static-libstdc++)
+elseif(APPLE)
+  # hidden visibility keeps our symbols and those of the static libraries inside
+  target_compile_definitions(tambora PRIVATE vkGetInstanceProcAddr=tbGetInstanceProcAddr) # volk's pointer: the name itself is a function for Open Image Denoise 3 (src/render/denoise_oidn3.cpp)
+  target_link_libraries(tambora PRIVATE "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework CoreFoundation") # src/render/video_apple.cpp
 else()
   target_link_options(tambora PRIVATE -static-libgcc -static-libstdc++ -Wl,--exclude-libs,ALL)
   target_link_libraries(tambora PRIVATE dl pthread)

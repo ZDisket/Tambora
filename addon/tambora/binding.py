@@ -41,7 +41,7 @@ class TamboraError(RuntimeError):
 
 _lib = None
 def library_path():
-    name = 'tambora.dll' if sys.platform == 'win32' else 'tambora.so'
+    name = {'win32': 'tambora.dll', 'darwin': 'tambora.dylib'}.get(sys.platform, 'tambora.so')
     env = os.environ.get('TAMBORA_LIB')
     for p in filter(None, (env, os.path.join(HERE, 'lib', name), os.path.join(HERE, '..', '..', 'build', name))):
         if os.path.isfile(p): return os.path.abspath(p)

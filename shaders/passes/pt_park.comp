@@ -1,0 +1,21 @@
+#version 460
+// VARIANT FILM -DFILM=1
+// The last paths of a sample wait for those of other samples (src/render/parked.cpp). They keep their pixel and their sample in F.slots, so they go on exactly as they would have.
+#include "lib/path.glsl"
+#include "lib/adaptive.glsl"
+layout(local_size_x = 64) in;
+#ifdef FILM // what the waiting paths of one sample have found: F.wfilm -> film. u[0] first slot, u[1] number, u[2] the sample whose class adapt.comp counts new light to
+void main() {
+    if (gl_GlobalInvocationID.x >= pc.u[1]) return; const uint slot = pc.u[0] + gl_GlobalInvocationID.x, px = U32(F.slots + 8ul * slot).v, k = U32(F.slots + 8ul * slot + 4ul).v; const uint64_t from = F.wfilm + 16ul * (uint64_t(slot) * F.filmStride), to = F.film + 16ul * (uint64_t(px) * F.filmStride);
+    if (F.adapt != 0ul && sampleClass(k) != sampleClass(pc.u[2])) { AdaptRef r = AdaptRef(F.adapt + SZ_ADAPT * px); const vec4 v = V4(from + 16ul * FS_COMBINED).v; r.a.half_ += sampleClass(k) ? v : -v; } // light that comes later than its sample still belongs to the half of that sample
+    for (uint s = 0u; s < F.filmStride; s++) { RwV4 w = RwV4(from + 16ul * s); const vec4 v = w.v; if (v == vec4(0)) continue; RwV4 f = RwV4(to + 16ul * s); f.v += v; w.v = vec4(0); }
+}
+#else
+layout(buffer_reference, scalar, buffer_reference_align = 4) buffer StackRef { uint v[8]; }; // SZ_STACK in lib/volume.glsl
+void main() { // p[0] hits, p[1] paths, p[2] queue, p[3] counters, p[6] stacks or 0 -> p[4] paths, p[5] hits, p[7] stacks, p[8] pixel and sample, p[9] queue ; u[0] first slot
+    if (QUEUE_INDEX >= U32(pc.p[3] + 4ul * CNT_CUR).v) return; const uint i = U32(pc.p[2] + 4ul * QUEUE_INDEX).v, slot = pc.u[0] + QUEUE_INDEX;
+    PathBuf(pc.p[4] + SZ_PATH * slot).p = PathBuf(pc.p[1] + SZ_PATH * i).p; HitBuf(pc.p[5] + SZ_HIT * slot).h = HitBuf(pc.p[0] + SZ_HIT * i).h; // the hit: a walk has left where it came out
+    if (pc.p[6] != 0ul) StackRef(pc.p[7] + 32ul * slot).v = StackRef(pc.p[6] + 32ul * i).v;
+    RwU32(pc.p[8] + 8ul * slot).v = slotPixel(i); RwU32(pc.p[8] + 8ul * slot + 4ul).v = slotSample(i); RwU32(pc.p[9] + 4ul * slot).v = slot;
+}
+#endif

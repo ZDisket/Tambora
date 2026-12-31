@@ -54,6 +54,9 @@ public:
     // Tests (TAMBORA_SHADER_CHECK=1): pipelines that renders ask for are compared with the general set; those it does not cover are counted.
     static inline std::function<std::vector<PipeDesc>()> generalSet;
     void check(const PipeDesc& d);
+    // KosmicKrisp only folds the specialisation constants and drops what they switch off; what that leaves unused still goes round the material interpreter's loop with every
+    // instruction. So there the values are written into the SPIR-V of the library's shaders and the optimiser runs again. Set by render/matcompile.cpp, which has the optimiser.
+    static inline bool (*freeze)(const uint32_t* code, size_t words, const std::vector<uint32_t>& values, std::vector<uint32_t>& spirv, std::string& why) = nullptr;
     struct Shared; // state shared with the worker threads, joined before the device is destroyed
 private:
     std::shared_ptr<Shared> s_; std::shared_ptr<std::atomic<uint64_t>> gen_;

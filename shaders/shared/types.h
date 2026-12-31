@@ -130,6 +130,7 @@ struct Frame {
     uint instLast, meshLast, matLast, matTableLast, codeLast, lightLast, emTriLast, volumeLast, gridLast, lastPad; // last number in each table, see inTable in lib/common.glsl ; lightLast: with the portals
     uint64_t checks;                                        // counters of numbers outside of a table (library built with TAMBORA_CHECK), or 0
     uint64_t wfilm;                                         // wavefronts of several samples: filmStride vec4 per path slot, the light of that path (film_wave.comp adds them to the film), or 0
+    uint64_t slots;                                         // with wfilm: pixel and sample of every path slot, for paths of many samples (src/render/parked.cpp), or 0: numbered sample after sample
 };
 // Tables whose reads are bounded, and what a library built with TAMBORA_CHECK counts per table: CheckRec[TBL_COUNT] at Frame.checks
 const uint TBL_INST = 0u, TBL_MESH = 1u, TBL_MAT = 2u, TBL_SLOT = 3u, TBL_CODE = 4u, TBL_LIGHT = 5u, TBL_EMTRI = 6u, TBL_VOLUME = 7u, TBL_GRID = 8u, TBL_PRIM = 9u, TBL_TEX = 10u, TBL_TEX3D = 11u, TBL_STRAND = 12u, TBL_COUNT = 13u;

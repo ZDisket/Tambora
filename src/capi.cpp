@@ -250,7 +250,7 @@ tbResult tbShadersFloor(const uint32_t* ops) { return guard([&] { if (!ops) thro
 tbResult tbShadersPlan(tbContext* c, const tbShaderPlan* plans, uint32_t n, uint32_t prio, uint32_t group) {
     return guard([&] {
         CTX; if (n && !plans) throw tb::Error(tb::Err::BadArgument, "null pointer"); std::vector<tb::PipeDesc> v;
-        for (uint32_t i = 0; i < n; i++) { check(&plans[i]); if (plans[i].materialCount && !plans[i].materials) throw tb::Error(tb::Err::BadArgument, "null materials"); auto P = planOf(plans[i]); for (auto& d : tb::Renderer::wanted(P)) v.push_back(d); if (P.media) { P.extinct = false; for (auto& d : tb::Renderer::wanted(P)) v.push_back(d); } } // whether media absorb is known after baking: both
+        for (uint32_t i = 0; i < n; i++) { check(&plans[i]); if (plans[i].materialCount && !plans[i].materials) throw tb::Error(tb::Err::BadArgument, "null materials"); auto P = planOf(plans[i]); P.mayPark(c->gpu.caps); for (auto& d : tb::Renderer::wanted(P)) v.push_back(d); if (P.media) { P.extinct = false; for (auto& d : tb::Renderer::wanted(P)) v.push_back(d); } } // whether media absorb is known after baking: both
         c->gpu.shaders->queue(v, (tb::Prio)std::clamp(prio, 1u, 7u), group);
     });
 }

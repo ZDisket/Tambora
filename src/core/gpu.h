@@ -76,6 +76,7 @@ enum class Mem { Device, Upload, Readback };
 
 struct GpuCaps {
     bool cacheControl = false /* a pipeline can be asked for on condition that nothing is compiled */, drawCounts = false, rayQuery = false, positionFetch = false, memoryBudget = false, deviceFault = false, atomicFloat = false, computeDerivatives = false, dotProduct = false, float16 = false, coopMatrix = false, coopMatrixFast = false, writeWithoutFormat = false, exportMemory = false; // exportMemory: other GPU libraries in this process can use our buffers
+    bool recordsAgain = false; // KosmicKrisp: a Metal command buffer runs once, so the driver records a kept one anew at every submission, and frees the first one's memory while it still runs: keeping frames gains nothing and loses the device
     uint32_t scratchAlign = 128;
     uint64_t maxAlloc = ~0ull; // largest single allocation the driver promises
     float timestampPeriod = 1.f;

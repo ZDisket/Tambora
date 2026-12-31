@@ -71,6 +71,7 @@ std::vector<PipeDesc> Renderer::wanted(const Plan& P) {
     if (P.raster) add("vis_resolve.comp", false);
     if (P.dataPasses) { if ((P.tier == 1 || P.tier == 2) && !P.live && P.trace.size() > 4 && P.trace[4]) ray("data_passes.comp:TOSS", P.trace); else add("data_passes.comp", false); }
     if (P.adapt) add("adapt.comp", false);
+    if (P.parks) { add("pt_park.comp", false); add("pt_park.comp:FILM", false); }
     if (P.media) { ray("pt_volume.comp", P.vol); if (P.extinct) ray("pt_vshadow.comp", P.vol);
         if (realtime && P.extinct) { add("rt_cross.comp", false); add("pt_medium_init.comp:QUEUE", false); if (P.finalRender) { ray("pt_volume.comp:SPLIT", P.vol); add("pt_medium_init.comp", false); add("pt_init.comp:RASTER", false); } else { ray("t0_volume.comp", P.vol); ray("t0_volume.comp:DIM", P.vol); add("rt_fog.comp", false); } }
         else if (realtime) { ray(P.perspective && !P.motion ? "t0_volume.comp" : "t0_volume.comp:RQ", P.vol); add("pt_medium_init.comp:QUEUE", false); ray("t0_volume.comp:FILL", P.vol); } else add("pt_medium_init.comp", false); }
@@ -142,7 +143,7 @@ uint32_t Renderer::prepareView(const tbSettings& s) {
     P.reconstruct = P.tier == 3 && d == 7;
     P.dataPasses = P.reconstruct || (s.passMask & ~1u);
     P.adapt = s.noiseThreshold > 0 && (P.tier == 3 || ((P.tier == 1 || P.tier == 2) && s.noiseAfterDenoising));
-    P.media = flags & gpu::MAT_HAS_VOLUME; P.extinct = sc_.pendingExtinction();
+    P.media = flags & gpu::MAT_HAS_VOLUME; P.extinct = sc_.pendingExtinction(); P.mayPark(g_.caps);
     const char* cache = std::getenv("TAMBORA_STILL_CACHE");
     P.still = realtime && !P.live && !P.lightGroups && !P.catcher && s.indirect > 1 &&
               (cache ? *cache == '1' : (s.flags & gpu::FR_LIGHT_CACHE) != 0);
@@ -196,7 +197,7 @@ Renderer::Plan Renderer::plan() const {
     P.live = rtLive(); P.finalRender = finalRender(); P.motion = f_.flags & gpu::FR_MOTION; P.perspective = f_.cam.type <= gpu::CAM_ORTHO;
     P.raster = !(set_.hasDof && !P.live && f_.cam.lensRadius > 0) && P.perspective && !(P.motion && (!wholePaths() || sc_.hasFibres));
     P.emit = sc_.emitPrograms; P.lightGroups = f_.lightGroupCount; P.sss = f_.flags & gpu::FR_SSS; P.catcher = sc_.hasCatcher; P.reconstruct = reconstruct_;
-    P.dataPasses = f_.dataSlot != ~0u || f_.cryptoSlot != ~0u; P.adapt = f_.adapt; P.media = sc_.hasMedia(); P.extinct = sc_.mediaExtinct; P.still = stillCache(); P.upscale = set_.antialiasing == 2 && !(set_.denoiser == 10 && oidn3Runs()); P.sharpen = set_.upscaleSharpness > 0; P.blur = set_.hasDof; P.scene = false; return P;
+    P.dataPasses = f_.dataSlot != ~0u || f_.cryptoSlot != ~0u; P.adapt = f_.adapt; P.media = sc_.hasMedia(); P.extinct = sc_.mediaExtinct; P.still = stillCache(); P.upscale = set_.antialiasing == 2 && !(set_.denoiser == 10 && oidn3Runs()); P.sharpen = set_.upscaleSharpness > 0; P.blur = set_.hasDof; P.scene = false; P.mayPark(g_.caps); return P;
 }
 
 // Makes the pipelines a render needs before it starts, at the same time instead of one after the other at first use. What is ready (in memory or

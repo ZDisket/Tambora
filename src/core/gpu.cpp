@@ -6,6 +6,9 @@
 #include <ctime>
 #include <new>
 #include <unistd.h>
+#elif defined(__APPLE__)
+#include <dlfcn.h>
+#include <unistd.h>
 #endif
 #include <chrono>
 #include <thread>
@@ -88,14 +91,25 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL onDebug(VkDebugUtilsMessageSeverityFlagBit
 // The function pointers are shared by all devices of the process. The driver's own fit each of them, but with validation a layer sits between: a device without it (the background shader compiler's)
 // must not replace them, or the layer's wrapped handles reach the driver and the debug functions are gone. Those of the validated device go through the loader, which looks at the device: they fit both.
 static std::atomic<bool> layered{false};
+// macOS has no Vulkan of its own: KosmicKrisp (Mesa) puts it on top of Metal. TAMBORA_VULKAN or the driver beside this library is used directly, without a loader; otherwise the loader of an installed Vulkan SDK finds one.
+static VkResult findVulkan() {
+#ifdef __APPLE__
+    static const PFN_vkGetInstanceProcAddr driver = [] {
+        std::string p; if (const char* e = std::getenv("TAMBORA_VULKAN")) p = e;
+        else if (Dl_info i{}; dladdr((void*)&findVulkan, &i) && i.dli_fname) { p = i.dli_fname; p = p.substr(0, p.find_last_of('/') + 1) + "libvulkan_kosmickrisp.dylib"; }
+        void* l = p.empty() ? nullptr : dlopen(p.c_str(), RTLD_NOW | RTLD_LOCAL); return l ? (PFN_vkGetInstanceProcAddr)dlsym(l, "vk_icdGetInstanceProcAddr") : nullptr; }();
+    if (driver) { volkInitializeCustom(driver); return VK_SUCCESS; }
+#endif
+    return volkInitialize();
+}
 void Gpu::createInstance(const Options& o) {
     if (o.validation) layered = true;
-    if (volkInitialize() != VK_SUCCESS) throw Error(Err::NoDevice, "no Vulkan loader found; install a GPU driver with Vulkan 1.3 support");
+    if (findVulkan() != VK_SUCCESS) throw Error(Err::NoDevice, "no Vulkan loader found; install a GPU driver with Vulkan 1.3 support");
     if (volkGetInstanceVersion() < VK_API_VERSION_1_3) throw Error(Err::NoDevice, "the Vulkan loader is older than 1.3");
     uint32_t n = 0;
-    vkEnumerateInstanceLayerProperties(&n, nullptr);
+    if (vkEnumerateInstanceLayerProperties) vkEnumerateInstanceLayerProperties(&n, nullptr); // layers belong to the loader: a driver used without one has no such function
     std::vector<VkLayerProperties> layers(n);
-    vkEnumerateInstanceLayerProperties(&n, layers.data());
+    if (n) vkEnumerateInstanceLayerProperties(&n, layers.data());
     const char* vvl = "VK_LAYER_KHRONOS_validation";
     bool have = std::any_of(layers.begin(), layers.end(), [&](auto& l) { return !std::strcmp(l.layerName, vvl); });
     if (o.validation && !have) throw Error(Err::Generic, "validation requested but VK_LAYER_KHRONOS_validation is not installed (set VK_LAYER_PATH)");
@@ -264,7 +278,7 @@ void Gpu::createDevice(const Options& o) {
     VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p11};
     vkGetPhysicalDeviceProperties2(phys, &p2);
     if (caps.rayQuery) caps.scratchAlign = std::max(asp.minAccelerationStructureScratchOffsetAlignment, 16u);
-    caps.maxAlloc = p11.maxMemoryAllocationSize; caps.timestampPeriod = props.limits.timestampPeriod; caps.subgroupSize = p11.subgroupSize;
+    caps.maxAlloc = p11.maxMemoryAllocationSize; caps.timestampPeriod = props.limits.timestampPeriod; caps.subgroupSize = p11.subgroupSize; caps.recordsAgain = p12.driverID == VK_DRIVER_ID_MESA_KOSMICKRISP;
     std::memcpy(uuid, p11.deviceUUID, 16); caps.deviceName = props.deviceName; caps.driver = std::string(p12.driverName) + " " + p12.driverInfo;
 
     VmaVulkanFunctions vf{};

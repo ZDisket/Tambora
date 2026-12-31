@@ -1,6 +1,6 @@
 """Scenes of the real-time tiers (tests/test_realtime.py). Each returns a Scene; the camera is set, nothing is rendered."""
 from scenes import *
-os.environ.setdefault('TAMBORA_NRD', str(ROOT.parent / 'tools/nrd/linux/libNRD.so')); os.environ.setdefault('TAMBORA_OIDN3', str(ROOT.parent / 'tools/oidn3/linux/libOpenImageDenoise3.so'))
+os.environ.setdefault('TAMBORA_NRD', str(ROOT.parent / 'tools/nrd' / ('mac/libNRD.dylib' if sys.platform == 'darwin' else 'linux/libNRD.so'))); os.environ.setdefault('TAMBORA_OIDN3', str(ROOT.parent / 'tools/oidn3' / ('mac/libOpenImageDenoise3.dylib' if sys.platform == 'darwin' else 'linux/libOpenImageDenoise3.so')))
 GREY, RED, GREEN = dict(base=(.73, .73, .73), roughness=1, specular=0), dict(base=(.65, .05, .05), roughness=1, specular=0), dict(base=(.12, .45, .15), roughness=1, specular=0)
 
 def textured_emission(s, strength):
