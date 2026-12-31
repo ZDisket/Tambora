@@ -182,13 +182,46 @@ def switch_trees(data, least=6, leaf=3):
     return struct.pack(f"<{len(out)}I", *out)
 
 
+def fuse_multiply_add(data):
+    """a * b + c is rounded once, where one source expression says so.
+
+    KosmicKrisp compiles with safe math, and then Metal fuses nothing: that costs 15 to 30 % of a render. The choice may not
+    depend on what the optimiser does later, or the interpreter and a compiled material round differently and a path takes
+    another way. In code straight from the front end a value that went through a variable is loaded again, so only a product
+    that an expression adds up itself is fused. The same in fuseMultiplyAdd() of src/render/matcompile.cpp."""
+    w = list(struct.unpack(f"<{len(data)//4}I", data)); ops, i = [], 5
+    while i < len(w):
+        n = w[i] >> 16; ops.append((w[i] & 0xffff, w[i + 1:i + n])); i += n
+    bound, size, exact, products, glsl, body = w[3], {}, set(), {}, None, []
+    for op, a in ops:
+        if op == 11 and struct.pack(f"<{len(a)-1}I", *a[1:]).rstrip(b"\0") == b"GLSL.std.450": glsl = a[0]
+        elif op == 22 and a[1] == 32: size[a[0]] = 1                    # OpTypeFloat, OpTypeVector
+        elif op == 23 and size.get(a[1]) == 1: size[a[0]] = a[2]
+        elif op == 71 and a[1] == 42: exact.add(a[0])                   # NoContraction
+        elif op in (133, 142) and a[0] in size and a[1] not in exact: products[a[1]] = (op, a[2], a[3])  # OpFMul, OpVectorTimesScalar
+        elif op in (129, 131) and a[0] in size and a[1] not in exact and glsl:  # OpFAdd, OpFSub
+            k = next((k for k in (2, 3) if a[k] in products), None)
+            if k:
+                (kind, x, y), z = products[a[k]], a[5 - k]
+                if kind == 142: body.append((80, [a[0], bound, *[y] * size[a[0]]])); y = bound; bound += 1
+                if op == 131:
+                    body.append((127, [a[0], bound, x if k == 3 else z])); bound += 1
+                    if k == 3: x = bound - 1
+                    else: z = bound - 1
+                op, a = 12, [a[0], a[1], glsl, 50, x, y, z]             # Fma
+        body.append((op, a))
+    out = [*w[:3], bound, w[4]]
+    for op, a in body: out += [(len(a) + 1) << 16 | op, *a]
+    return struct.pack(f"<{len(out)}I", *out)
+
+
 def optimise_fresh(out, td):
     """glslc -O in steps, with fresh_locals() before functions are inlined."""
     opt = [os.path.join(os.path.dirname(tool("glslc")), "spirv-opt"), TARGET, "--scalar-block-layout"]; mid = os.path.join(td, "m.spv")
     with open(out, "rb") as f:
         data = f.read()
     with open(out, "wb") as f:
-        f.write(switch_trees(data))
+        f.write(switch_trees(fuse_multiply_add(data)))
     for k, passes in enumerate((("--wrap-opkill", "--eliminate-dead-branches", "--merge-return"), ("-O",))):
         r = subprocess.run([*opt, *passes, out, "-o", mid], capture_output=True, text=True)
         if r.returncode:
@@ -202,7 +235,7 @@ def optimise_fresh(out, td):
 def _compile_one(path, stage, flags, cache_dir):
     key = None
     if cache_dir:
-        key = variant_key("fresh3" if FRESH else "spv", path, stage, flags, preprocess(path, stage, flags))
+        key = variant_key("fresh4" if FRESH else "spv", path, stage, flags, preprocess(path, stage, flags))
         hit = os.path.join(cache_dir, key + ".spv")
         _used.add(key + ".spv")
         if os.path.isfile(hit):

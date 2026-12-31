@@ -64,6 +64,27 @@ static void freshLocals(std::vector<uint32_t>& w) {
     for (auto [t, z] : null) out.insert(out.end(), {3u << 16 | 46u, t, z}); // OpConstantNull
     out[3] = bound; out.insert(out.end(), body.begin(), body.end()); w = std::move(out);
 }
+
+// a * b + c is rounded once, where one source expression says so: fuse_multiply_add() of tools/shaderbuild/spvbuild.py, which says why.
+static void fuseMultiplyAdd(std::vector<uint32_t>& w) {
+    struct Product { uint32_t op, x, y; }; std::unordered_map<uint32_t, Product> products; std::map<uint32_t, uint32_t> size; std::set<uint32_t> exact; uint32_t bound = w[3], glsl = 0; std::vector<uint32_t> out(w.begin(), w.begin() + 5);
+    for (size_t i = 5; i < w.size() && (w[i] >> 16); i += w[i] >> 16) {
+        const uint32_t n = w[i] >> 16, op = w[i] & 0xffffu, *a = &w[i + 1];
+        if (op == 11 && !std::strcmp((const char*)(a + 1), "GLSL.std.450")) glsl = a[0];                             // OpExtInstImport
+        else if (op == 22 && a[1] == 32) size[a[0]] = 1;                                                             // OpTypeFloat, OpTypeVector
+        else if (op == 23 && size.count(a[1]) && size[a[1]] == 1) size[a[0]] = a[2];
+        else if (op == 71 && a[1] == 42) exact.insert(a[0]);                                                         // NoContraction
+        else if ((op == 133 || op == 142) && size.count(a[0]) && !exact.count(a[1])) products[a[1]] = {op, a[2], a[3]}; // OpFMul, OpVectorTimesScalar
+        else if ((op == 129 || op == 131) && size.count(a[0]) && !exact.count(a[1]) && glsl && (products.count(a[2]) || products.count(a[3]))) { // OpFAdd, OpFSub
+            const uint32_t t = a[0], k = products.count(a[2]) ? 2 : 3; Product p = products[a[k]]; uint32_t z = a[5 - k];
+            if (p.op == 142) { out.insert(out.end(), {(3 + size[t]) << 16 | 80u, t, bound}); out.insert(out.end(), size[t], p.y); p.y = bound++; }
+            if (op == 131) { uint32_t& v = k == 3 ? p.x : z; out.insert(out.end(), {4u << 16 | 127u, t, bound, v}); v = bound++; }
+            out.insert(out.end(), {8u << 16 | 12u, t, a[1], glsl, 50u, p.x, p.y, z}); continue;                      // Fma
+        }
+        out.insert(out.end(), w.begin() + i, w.begin() + i + n);
+    }
+    out[3] = bound; w = std::move(out);
+}
 #endif
 
 bool compileGlsl(const std::string& glsl, std::vector<uint32_t>& out, std::string& why) {
@@ -84,6 +105,7 @@ bool compileGlsl(const std::string& glsl, std::vector<uint32_t>& out, std::strin
     const auto errors = [&](spv_message_level_t l, const char*, const spv_position_t&, const char* m) { if (l <= SPV_MSG_ERROR && msg.size() < 4096) msg += std::string(m) + "\n"; };
     spvtools::ValidatorOptions vo; vo.SetScalarBlockLayout(true); // buffer_reference blocks are `scalar` (as glslc -O validates them)
 #ifdef __APPLE__
+    fuseMultiplyAdd(w);
     spvtools::Optimizer pre(SPV_ENV_VULKAN_1_3); pre.SetMessageConsumer(errors); pre.RegisterPass(spvtools::CreateWrapOpKillPass()).RegisterPass(spvtools::CreateDeadBranchElimPass()).RegisterPass(spvtools::CreateMergeReturnPass());
     if (!pre.Run(w.data(), w.size(), &res, vo, false)) { why = "SPIR-V optimiser: " + msg; return false; }
     freshLocals(res); w.swap(res); res.clear();

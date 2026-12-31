@@ -33,7 +33,7 @@ python3 tools/package.py --lib build/tambora.dylib --vulkan ../tools/kosmickrisp
 
 `--vulkan` puts the driver into the zip, beside the library. To try another one, set `TAMBORA_VULKAN` to its file.
 
-**Why an own build of the driver?** Released versions have no ray queries yet: they are a [draft in Mesa](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43303). The script builds that draft with two small changes, explained at the top of `tools/macos/kosmickrisp.patch`. Tambora also runs on the driver of the Vulkan SDK, but then every quality renders as **Raster**.
+**Why an own build of the driver?** Released versions have no ray queries yet: they are a [draft in Mesa](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43303). The script builds that draft with three small changes, explained at the top of `tools/macos/kosmickrisp.patch`. Tambora also runs on the driver of the Vulkan SDK, but then every quality renders as **Raster**.
 
 ## Open Image Denoise 3
 
