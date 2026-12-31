@@ -5,6 +5,7 @@ from common import *
 import OpenImageIO as oiio
 from mathutils import Matrix, Euler
 tambora.register(); D = OUT / 'mat'; D.mkdir(exist_ok=True); PX = 56
+SRGB8 = .005, .045  # 8-bit sRGB pictures: Cycles blends neighbouring texels before it makes the colours linear, a graphics card after. Checked against both sums: each engine is within .003 of its own, the two are .022 apart at hard edges
 which = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else ['images', 'attributes', 'rays', 'surfaces']
 
 
@@ -84,7 +85,7 @@ def images():
             for linked in (0, 1):
                 me = mesh(); M = Mat(me); i = im(kind); i.alpha_mode = mode; t = M.add('ShaderNodeTexImage', image=i); s = t.outputs[0]
                 if linked: s = M.add('ShaderNodeMix', {'Factor': t.outputs[1], 6: (.1, .2, .5, 1), 7: s}, data_type='RGBA').outputs[2]
-                M.emit(s); S.tile(f'{kind} {mode.lower()}{" +alpha" * linked}', add(S.sc, 'o', me))
+                M.emit(s); S.tile(f'{kind} {mode.lower()}{" +alpha" * linked}', add(S.sc, 'o', me), SRGB8 if kind in ('png8', 'gen8') else (.01, .02))
     u = L(str(D / 'u.1001.png'), check_existing=False); u.source = 'TILED'; u.filepath = str(D / 'u.<UDIM>.png'); [u.tiles.new(t) for t in (1002, 1011, 1012) if t not in [x.number for x in u.tiles]]; u.reload()
     me = mesh(uv=lambda x, y: (x * 2, y * 2)); Mat_ = Mat(me); Mat_.emit(Mat_.add('ShaderNodeTexImage', image=u).outputs[0]); S.tile('UDIM 2x2', add(S.sc, 'o', me))
     for ext in ('REPEAT', 'EXTEND', 'CLIP', 'MIRROR'): me = mesh(uv=lambda x, y: (x * 2 - .6, y * 2 - .4)); M = Mat(me); M.emit(M.add('ShaderNodeTexImage', image=im('png8'), extension=ext).outputs[0]); S.tile(f'extension {ext.lower()}', add(S.sc, 'o', me))
@@ -102,7 +103,7 @@ def attributes():
         if how == 'subdivision': o.modifiers.new('s', 'SUBSURF').render_levels = 2
         return o, me
     for how in ('none', 'shape key', 'simple deform', 'subdivision'): o, me = deformed(how); M = Mat(me); M.emit(M.add('ShaderNodeTexCoord').outputs['Generated']); S.tile(f'generated, {how}', o)
-    o, me = deformed('shape key'); M = Mat(me); M.emit(M.add('ShaderNodeTexImage', {0: M.add('ShaderNodeTexCoord').outputs['Generated']}, image=bpy.data.images.load(R['png8'])).outputs[0]); S.tile('generated texture, shape key', o)
+    o, me = deformed('shape key'); M = Mat(me); M.emit(M.add('ShaderNodeTexImage', {0: M.add('ShaderNodeTexCoord').outputs['Generated']}, image=bpy.data.images.load(R['png8'])).outputs[0]); S.tile('generated texture, shape key', o, SRGB8)
     o, me = deformed('shape key'); M = Mat(me); M.emit_vector(M.add('ShaderNodeTangent', direction_type='RADIAL', axis='Z').outputs[0]); S.tile('radial tangent, shape key', o)
     def colour(me, name, dom, t): n = {'POINT': len(me.vertices), 'CORNER': len(me.loops)}[dom]; c = me.color_attributes.new(name, t, dom); c.data.foreach_set('color', rng.random(n * 4).astype(np.float32)); return c
     for name, dom, t in (('corner bytes', 'CORNER', 'BYTE_COLOR'), ('point floats', 'POINT', 'FLOAT_COLOR')):
@@ -152,7 +153,8 @@ def rays():
 
 def surfaces():
     """Real BSDFs under a sky colour, a sun and an area light: a smooth ball on a floor per material."""
-    S = Sheet('surfaces', 6); sc = S.sc; S.bg.inputs[0].default_value = (.35, .45, .6, 1); R = files(); L = lambda: bpy.data.images.load(R['png8'], check_existing=False)
+    S = Sheet('surfaces', 6); sc = S.sc; sc.tambora.glass_shadows = 'CAUSTICS'; # as Cycles; the default, Tinted, gives glass even shadows
+    S.bg.inputs[0].default_value = (.35, .45, .6, 1); R = files(); L = lambda: bpy.data.images.load(R['png8'], check_existing=False)
     floor = Mat(name='floor'); floor.surface(floor.add('ShaderNodeBsdfDiffuse', {'Color': floor.add('ShaderNodeTexChecker', {'Scale': 6.}).outputs[0]}).outputs[0]); tol = (.025, .09)
     def ball(label, M, t=tol, **kw):
         bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=24, radius=.36); o = bpy.context.object; o.data.shade_smooth(); o.data.materials.append(M.m); f = mesh(size=1.); f.materials.append(floor.m); g = add(sc, 'floor', f, S.at()); g.location.z = -.4; S.tile(label, o, t); return o
