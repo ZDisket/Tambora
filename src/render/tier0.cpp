@@ -35,6 +35,7 @@ void Renderer::setupLights(uint32_t sample) {
     const double farD = std::min<double>(sc_.cam.farClip, len(eye - mid) + R);
     // Clouds or hills kilometres wide around a room would leave its shadows a few texels: the first slice then follows the distance of most objects (in steps of two, so that a moving camera changes it rarely)
     double s0 = 0.06; const double most = sc_.nearHalf(&eye.x); if (most > 0) while (farD * s0 > 4 * most && s0 > 1e-5) s0 *= 0.5;
+    double e0 = 0.2; if (most > 0) while (farD * e0 > 4 * most && e0 > 1e-5) e0 *= 0.5; // the same for the light of the sky
     const std::vector<double> slices = {s0, s0 < 0.06 ? std::sqrt(s0) : 0.25, 1.0};
     auto directional = [&](D3 toLight, const std::vector<double>& split, double j0, double j1) {
         D3 t, b; frameOf(toLight, t, b); double z0 = sc_.cam.nearClip;
@@ -86,7 +87,7 @@ void Renderer::setupLights(uint32_t sample) {
         auto inv = [](const float* c, uint32_t m, double x, double& f) { const uint32_t j = std::min<uint32_t>(uint32_t(std::max<ptrdiff_t>(std::upper_bound(c, c + m + 1, (float)x) - c - 1, 0)), m - 1); const double d = (double)c[j + 1] - c[j]; f = d > 0 ? std::clamp((x - c[j]) / d, 0.0, 1.0) : 0.5; return j; };
         double fy, fx; const uint32_t iy = inv(sc_.envRowCdf.data(), H, u, fy); const float* col = &sc_.envColCdf[(size_t)(W + 1) * iy]; const uint32_t ix = inv(col, W, v, fx), i = iy * W + ix; const double p = (double(sc_.envRowCdf[iy + 1]) - sc_.envRowCdf[iy]) * (double(col[ix + 1]) - col[ix]); if (!(p > 0)) continue;
         const double s0 = std::sin(PI * ((double)iy / H - 0.5)), s1 = std::sin(PI * ((iy + 1.0) / H - 0.5)), s = s0 + (s1 - s0) * fy, ph = -2 * PI * ((ix + fx) / W - 0.5), c = std::sqrt(std::max(0.0, 1 - s * s)), om = 2 * PI / W * (s1 - s0), g = om / p / envCount;
-        const vec4& e = sc_.envPx[i]; T0Light t{}; t.kind = 2; t.weight = 1; t.q = f3({c * std::cos(ph), c * std::sin(ph), s}); t.E = {float(e.x * g), float(e.y * g), float(e.z * g)}; t.firstTile = (uint32_t)tiles.size(); directional(d3(t.q), {0.2, 1.0}, fr(vdc(5, n) + ss), fr(vdc(7, n) + ss)); t.tileCount = (uint32_t)tiles.size() - t.firstTile; list.push_back(t);
+        const vec4& e = sc_.envPx[i]; T0Light t{}; t.kind = 2; t.weight = 1; t.q = f3({c * std::cos(ph), c * std::sin(ph), s}); t.E = {float(e.x * g), float(e.y * g), float(e.z * g)}; t.firstTile = (uint32_t)tiles.size(); directional(d3(t.q), {e0, 1.0}, fr(vdc(5, n) + ss), fr(vdc(7, n) + ss)); t.tileCount = (uint32_t)tiles.size() - t.firstTile; list.push_back(t);
     }
     // atlas layout
     uint32_t grid = 1; while (grid * grid < tiles.size()) grid++; const uint32_t size = tiles.empty() ? 0 : grid <= 4 ? 4096u : grid * 1024u;
