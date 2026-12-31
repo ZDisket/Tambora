@@ -33,7 +33,8 @@ public:
         uint32_t tier = 2; std::vector<uint32_t> vm, trace, cut, vol, disp; // values for the kernels by what they run (Scene::Runs): surfaces, alpha programs, tinted glass, media, displacement
         bool live = false, finalRender = true, motion = false, perspective = true, raster = true, glass = false, emit = false, lightGroups = false, sss = false, catcher = false, reconstruct = false, dataPasses = false, adapt = false, media = false, extinct = true;
         bool upscale = false, sharpen = false, blur = false; // real time: FSR upscaling (upscale.cpp), depth of field (rtBlur)
-        bool still = false; // stills of tiers 1 and 2 that end later bounces in the light cache (stillCache)
+        bool still = false, parks = false; // stills of tiers 1 and 2 that end later bounces in the light cache (stillCache) ; paths of several samples followed together (parked.cpp)
+        void mayPark(const GpuCaps& c) { parks = c.recordsAgain && (tier == 3 || (sss && media)); } // when tier, sss and media are known
         bool scene = false, world = false, displace = false, fibres = false; // scene: also the kernels of Scene::commit and the rasters
     };
     static std::vector<PipeDesc> wanted(const Plan& p);
@@ -98,7 +99,7 @@ private:
     std::vector<gpu::ShadowTile> tiles_; uint64_t cullNote_ = ~0ull; // the shadow views of this frame, for culling
     std::vector<std::vector<Run>> tileRuns(const Scene::DrawList& l, bool nearClip, uint64_t* all = nullptr, uint64_t* kept = nullptr, const std::vector<uint8_t>* only = nullptr) const; // tier0.cpp
     Image atlas_, tint_; uint32_t tintSlot_ = ~0u, atlasSlot_ = ~0u, atlasSize_ = 0, tileRes_ = 0, tileGrid_ = 1, tileCount_ = 0; Buffer lightBuf_, camLights_, color_, req_, ao_, color1_, req1_, hits1_;
-    void pathTraceSample(uint32_t count); void bounceLoop(const Buffer& hits, const Buffer& paths, const Buffer& queue); void sssAllocate(); void sssWalk(const Push& pu, const Buffer& out, const Buffer& paths, const Buffer& hits, uint32_t exits = 0); /* exits: the counter of the queue `out` */ void dataPasses(); void args(uint32_t mode);
+    void pathTraceSample(uint32_t count); void bounceLoop(const Buffer& hits, const Buffer& paths, const Buffer& queue, uint32_t first = 0); /* first: bounces the paths have behind them */ void sssAllocate(); void sssWalk(const Push& pu, const Buffer& out, const Buffer& paths, const Buffer& hits, uint32_t exits = 0); /* exits: the counter of the queue `out` */ void dataPasses(); void args(uint32_t mode);
     // shadows.cpp: clusters_: shadow casting triangle clusters, opaque and with a fragment test
     Buffer chunks_, boxes_, shadowIdx_, recv_, draws_, drawCounts_, hzb_, fchunks_, fboxes_, fdraws_, fcounts_; struct FibreSlot { uint32_t draw, mesh, firstChunk, chunks, cap, offset, box; }; std::vector<FibreSlot> fslots_; uint32_t fTotal_ = 0; uint32_t chunkCount_ = 0, clusters_[2] = {}; uint64_t clusterVersion_ = 0; std::vector<uint32_t> turns_, order_; uint32_t orderSeed_ = 0; void shadowClusters(); void rasterShadows(bool back); void freeShadows();
     // adaptive.cpp
@@ -141,6 +142,10 @@ private:
     // Tier 3, opt-in. Each path slot belongs to one sample of one pixel.
     uint32_t streams_ = 1;
     VkDeviceSize sBase_ = 0;
+    // parked.cpp: the last paths of a sample wait for those of others. at: the bounce where the sample before let them wait ; from: the first of those bounces ; parts: first slot and number for each sample ; clean: `film` holds zeros ; off: not in this render ; one: a 3D view asks for a single sample and shows it
+    struct Parked { Buffer paths, hits, stacks, ids, queue, film, frame, left; uint32_t room = 0, used = 0, at = ~0u, from = ~0u, stride = 0, pixels = 0; bool clean = false, off = false, one = false; std::vector<std::pair<uint32_t, uint32_t>> parts; } parked_;
+    bool parks(); bool park(uint32_t bounce, const Buffer& hits, const Buffer& paths, const Buffer& queue); void followParked(uint32_t open); void freeParked();
+    void allFilm() { if (!parked_.used) return; if (parked_.parts.size() < 2) parked_.off = true; /* one sample at a time is asked for: there is nothing to wait for */ followParked(done_); } // before the film is read
     Buffer wfilm_;
     const Buffer& pathFilm() const { return wfilm_ ? wfilm_ : film_; }
     uint32_t waveSize(uint32_t end) const;

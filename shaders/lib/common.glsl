@@ -99,9 +99,9 @@ uint morton8(uvec2 p) { p &= 255u; p = (p | p << 4) & 0x0f0fu; p = (p | p << 2) 
 // times as high: row y stands for row y % height of sample F.sampleIndex + y / height. gStream is the second term, for code that needs the sample of this thread.
 // Every random number must come from the pixel and the sample, never from the slot or from F.sampleIndex alone: which samples share a wavefront depends on time and memory.
 uint gStream = 0u;
-uint slotPixel(uint slot) { return F.wfilm == 0ul ? slot : slot % (F.width * F.height); }
-uint slotSample(uint slot) { gStream = F.wfilm == 0ul ? 0u : slot / (F.width * F.height); return F.sampleIndex + gStream; } // for passes that do not call rngInit
-Rng rngInit(uvec2 px, uint sampleIndex, uint seed, uint dim) { if (F.wfilm != 0ul && px.y >= F.height) { gStream = px.y / F.height; px.y -= gStream * F.height; sampleIndex += gStream; } uint m = (1u << F.sampleBits) - 1u; return Rng(hash2((px.x >> 8) | (px.y >> 8) << 16, hash2(seed, sampleIndex & ~m)), morton8(px) << F.sampleBits | (sampleIndex & m), dim); }
+uint slotPixel(uint slot) { return F.wfilm == 0ul ? slot : F.slots != 0ul ? U32(F.slots + 8ul * slot).v : slot % (F.width * F.height); } // F.slots: a table says which pixel and sample (pt_park.comp)
+uint slotSample(uint slot) { gStream = F.wfilm == 0ul ? 0u : F.slots != 0ul ? U32(F.slots + 8ul * slot + 4ul).v - F.sampleIndex : slot / (F.width * F.height); return F.sampleIndex + gStream; } // for passes that do not call rngInit
+Rng rngInit(uvec2 px, uint sampleIndex, uint seed, uint dim) { if (F.wfilm != 0ul) { if (F.slots != 0ul) { const uint slot = px.y * F.width + px.x, at = slotPixel(slot); sampleIndex = slotSample(slot); px = uvec2(at % F.width, at / F.width); } else if (px.y >= F.height) { gStream = px.y / F.height; px.y -= gStream * F.height; sampleIndex += gStream; } } uint m = (1u << F.sampleBits) - 1u; return Rng(hash2((px.x >> 8) | (px.y >> 8) << 16, hash2(seed, sampleIndex & ~m)), morton8(px) << F.sampleBits | (sampleIndex & m), dim); }
 
 vec3 sampleCosine(vec2 u, vec3 n) { float r = sqrt(u.x), p = TWO_PI * u.y; vec3 t, b; basis(n, t, b); return safeNormalize(t * (r * cos(p)) + b * (r * sin(p)) + n * sqrt(max(0.0, 1.0 - u.x)), n); }
 vec2 sampleDisk(vec2 u) { // concentric

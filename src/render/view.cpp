@@ -5,6 +5,7 @@
 #include <cstring>
 namespace tb {
 const Buffer* Renderer::viewSource() { // the finished picture in GPU memory, binary16 RGBA, bottom row first
+    allFilm();
     if (set_.antialiasing == 2 && rtLive()) return (rt_->denoiser == gpu::DN_OIDN3 ? &rt_->clean : &rt_->up.view); // the upscaler has packed it already, at the size of the view
     const VkDeviceSize n = (VkDeviceSize)w_ * h_, bytes = n * 8;
     const auto src = passSource(TB_PASS_COMBINED, 4);
