@@ -20,11 +20,19 @@ def check():
             os.environ['TAMBORA_STREAMS'] = str(width)
             image, passes = scene.render(w, h, samples=19, step=step, seed=7, passes=(1, 4, 9, 22, 26, 27),
                                          minSamples=8, noiseThreshold=.1 if adaptive else 0.)
+            timings = scene.timings()
             if width > 1:
-                waves = scene.timings()['add to film'][1]
+                assert 'paths wait' not in timings
+                waves = timings['add to film'][1]
                 assert waves == scene.samples if step == 1 else waves < scene.samples
+            elif 'paths wait' in timings:
+                # A single stream can still send a tail to the waiting queue.
+                # followParked adds each of those parts to the film once.
+                assert 'TAMBORA_NO_PARK' not in os.environ
+                assert timings['add to film'][1] == timings['paths wait'][1] > 0
+                print('Single stream: parked and accumulated', timings['paths wait'][1], 'parts')
             else:
-                assert 'add to film' not in scene.timings()
+                assert 'add to film' not in timings
             assert np.isfinite(image).all() and image[..., :3].max() > 0
             np.testing.assert_allclose(engine.info().samplesPerPixel, passes[27][..., 0].mean(dtype=np.float64))
             return {0: image, **passes}
@@ -38,7 +46,14 @@ def check():
         assert 'add to film' not in scene.timings()
         np.testing.assert_array_equal(reference[0], render(8, 0)[0])
         # Per-path sums group floating-point additions differently from direct accumulation.
-        np.testing.assert_allclose(reference[0], render(1, 0)[0], rtol=2e-5, atol=1e-6)
+        with patch.dict(os.environ, TAMBORA_NO_PARK='1'):
+            direct = render(1, 0)
+        np.testing.assert_allclose(reference[0], direct[0], rtol=2e-5, atol=1e-6)
+        os.environ.pop('TAMBORA_NO_PARK', None)
+        single = render(1, 0)
+        np.testing.assert_array_equal(direct[27], single[27])
+        for p in direct:
+            np.testing.assert_allclose(direct[p], single[p], rtol=2e-5, atol=1e-6, err_msg=f'pass {p}, width 1')
         adaptive = render(4, 1, True)
         grouped = render(4, 0, True)
         for p in adaptive:

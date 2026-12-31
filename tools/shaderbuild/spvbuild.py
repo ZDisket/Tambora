@@ -104,7 +104,7 @@ def switch_trees(data, least=6, leaf=3):
 
     KosmicKrisp (Mesa's NIR) has no switch: it asks for one case after the other, and everything that is alive goes
     through a join behind each of them. An instruction of the material interpreter passed 27 questions that way, one
-    of its math nodes up to 40 more. For code straight from the front end: no OpPhi may depend on the end of a switch."""
+    of its math nodes up to 40 more. Only rewrite front-end switches whose control flow is independent of predecessor IDs."""
     w = list(struct.unpack(f"<{len(data)//4}I", data)); ops, i = [], 5
     while i < len(w):
         n = w[i] >> 16; ops.append((w[i] & 0xffff, w[i + 1:i + n])); i += n
@@ -142,8 +142,11 @@ def switch_trees(data, least=6, leaf=3):
                 at = {x[0][1][0]: j for j, x in enumerate(blocks)}; end = at[merge]; heads = sorted({at[t] for t in (*lits, default) if t != merge} | {end})
                 region = {blocks[x][0][1][0]: blocks[x:y] for x, y in zip(heads, heads[1:])}
                 through = any(t in region and t != l for l, r in region.items() for x in r for t in goes(x))  # falls into another case
-                if len(lits) >= least and default not in lits and merge not in lits and not through and heads[0] == k + 1:
-                    sel = a[0]; st = vtype[sel]; cases = sorted((min(v), max(v), l) for l, v in lits.items()); other = None; tail = []
+                # New branch and merge blocks give the case entries and the merge new predecessors.
+                # Preserve the original switch when an OpPhi there names the old predecessors.
+                phi = any(op == 245 for j in heads for op, _ in blocks[j])
+                if len(lits) >= least and default not in lits and merge not in lits and not through and not phi and heads[0] == k + 1:
+                    sel = a[0]; st = vtype[sel]; cases = sorted((min(v), max(v), l) for l, v in lits.items()); other = None
                     if default != merge and not (len(region[default]) == 1 and region[default][0][1:] == [(249, [merge])]):
                         other = new(); extra.append((59, [pointer(st), other, 7]))
                     def node(cs, label, start, to):  # blocks for the cases cs, from `label` (with the instructions `start`) on; it ends with a jump to `to`
@@ -199,7 +202,7 @@ def optimise_fresh(out, td):
 def _compile_one(path, stage, flags, cache_dir):
     key = None
     if cache_dir:
-        key = variant_key("fresh2" if FRESH else "spv", path, stage, flags, preprocess(path, stage, flags))
+        key = variant_key("fresh3" if FRESH else "spv", path, stage, flags, preprocess(path, stage, flags))
         hit = os.path.join(cache_dir, key + ".spv")
         _used.add(key + ".spv")
         if os.path.isfile(hit):
