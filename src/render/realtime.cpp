@@ -13,7 +13,7 @@ using namespace gpu;
 enum { CntNext = 0, CntShadow = 1, CntSss = 2, CntCur = 3, CntS = 8, CntG = 9, CntAgain = 10, CntTail = 11, CntSpare = 12, CntWide = 13 }; // CntWide: arguments only, for queues of few paths (lib/path.glsl)
 
 static const uint32_t SORTED = 10, FEW = 4; // bounces whose paths are sorted by material: deeper ones have too few to pay for it. With rtDeep after FEW already, where few are left by then (RtState::sorted)
-static const uint32_t MAT_WORDS = 32; // mean room for closures per pixel (bsdf_store.glsl); pixels that find none left run their material twice
+static const uint32_t MAT_WORDS[2] = {48, 32}; // mean room for closures per pixel (bsdf_store.glsl), the second when memory is short; pixels that find none left run their material twice. A film shot with bump maps and coats takes 35
 void RtState::releaseLive(Gpu& g) { for (Buffer* b : {&steps, &poses, &sfilm, &lit, &color, &dof, &taa[0], &taa[1], &cache, &cacheAcc, &own[0], &own[1], &ownTmp[0], &ownTmp[1], &surf[1], &di[1], &gi[1]}) g.destroy(*b); for (int k = 0; k < ImgCount; k++) if (img[k]) { g.removeStorageImage(slot[k]); g.destroy(img[k]); } dn.reset(); if (coming.valid()) coming.get(); oidn.reset(); g.destroy(clean); up.release(g); dnKind = ~0u; lw = lh = 0; drop = true; dupMade = false; }
 std::vector<Buffer*> RtState::pixel() { return {&surf[0], &gbuf, &di[0], &gi[0], &x2, &rays, &vis, &emitK, &tail, &qG, &hitsB, &tailPaths, &tailQ, &glow, &mat, &medT, &medPaths, &fog, &fogHist[0], &fogHist[1], &shadow2, &exits}; }
 void RtState::release(Gpu& g) { releaseLive(g); for (Buffer* b : pixel()) g.destroy(*b); for (Buffer* b : {&tiles, &tileOf, &litLow, &pick}) g.destroy(*b); w = h = tw = th = 0; }
@@ -109,7 +109,7 @@ void Renderer::rtAllocate() {
         R.x2 = g_.buffer(n * sizeof(X2), "indirect vertices"); R.rays = g_.buffer(n * 64, "indirect rays"); R.vis = g_.buffer(n * 24, "pair visibility"); R.emitK = g_.buffer(n * 12, "emission ratios"); R.tail = g_.buffer(n * 16 * (1 + groups), "tail light"); R.qG = g_.buffer(n * 4, "queue G"); R.hitsB = g_.buffer(n * 20, "secondary hits"); R.tailPaths = g_.buffer(n * 64, "tail paths"); R.tailQ = g_.buffer(n * 4, "tail queue");
     } catch (...) { R.release(g_); throw; }
     // Only saves time, so it must not take memory others need (the denoiser comes later): without it rt_shade runs the materials again
-    if (const VkDeviceSize need = n * 4 * (1 + MAT_WORDS); g_.headroom() > 3 * need) try { R.mat = g_.buffer(need, "closures of the pixels"); } catch (const Error& e) { if (e.code != Err::OutOfMemory) throw; }
+    for (uint32_t words : MAT_WORDS) if (const VkDeviceSize need = n * 4 * (1 + words); !R.mat && g_.headroom() > 3 * need) try { R.mat = g_.buffer(need, "closures of the pixels"); } catch (const Error& e) { if (e.code != Err::OutOfMemory) throw; }
     R.w = w_; R.h = h_; R.groups = groups;
 }
 
@@ -356,7 +356,7 @@ void Renderer::rtSample() {
     }
     dataPasses(); const bool ao = !live && (f_.filmPasses & 2); Push pg = pu; pg.p[4] = S.qG.addr; pg.p[5] = shadow_.addr; pg.p[7] = sss_.addr; pg.p[8] = sssQ0_.addr; std::vector<Graph::Ref> gu = {R(hits_, Use::CompR), R(paths_, Use::CompRW), R(qA_, Use::CompW), R(S.qG, Use::CompW), R(counters_, Use::CompRW), R(S.surf[cur], Use::CompW), R(S.gbuf, Use::CompW), R(S.rays, Use::CompW), R(S.x2, Use::CompW), R(film_, Use::CompRW)}; if (f_.rest) { gu.push_back(R(rest_, Use::CompR)); gu.push_back(R(adapt_, Use::CompR)); } if (ao) gu.push_back(R(shadow_, Use::CompW)); if (sss) { gu.push_back(R(sss_, Use::CompW)); gu.push_back(R(sssQ0_, Use::CompW)); }
     const bool keep = S.mat && !std::getenv("TAMBORA_NO_KEEP"); // for measurements
-    Push ps = pu; pg.p[6] = ps.p[6] = S.mat.addr; pg.u[0] = ps.u[0] = keep ? (uint32_t)std::min<uint64_t>((uint64_t)w_ * h_ * MAT_WORDS, 3u << 30) : 0; gu.push_back(R(S.mat, Use::CompW)); if (rf.steps) gu.push_back(R(S.steps, Use::CompW));
+    Push ps = pu; pg.p[6] = ps.p[6] = S.mat.addr; pg.u[0] = ps.u[0] = keep ? (uint32_t)std::min<uint64_t>(S.mat.size / 4 - (uint64_t)w_ * h_, 3u << 30) : 0; gu.push_back(R(S.mat, Use::CompW)); if (rf.steps) gu.push_back(R(S.steps, Use::CompW));
     if (sortGame()) { // the pixels in the order of their materials, so that a subgroup runs one program (Barbershop: G-buffer 228 -> 175 ms for 32 frames, sort included)
         const uint32_t n = w_ * h_; gr_.pass("G-buffer order", {R(counters_, Use::XferW)}, [=, this](VkCommandBuffer c) { vkCmdUpdateBuffer(c, counters_.buf, 4 * CntCur, 4, &n); }); rtArgs(CntCur, CntCur);
         static const Buffer all{}; /* no queue: every pixel (pt_sort.comp) */ const Buffer& q = sorted(all, hits_, "G-buffer sort"); pg.p[9] = q.addr; gu.push_back(R(q, Use::CompR)); pg.u[7] = 0; /* lib/vm.glsl, vmFixed */ materialPass("G-buffer", "rt_gbuf.comp:COMPILED", "rt_gbuf.comp:SORTED", sp, pg, CntCur, false, gu);
