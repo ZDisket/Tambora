@@ -45,6 +45,16 @@ def glass_identity():
         def gl(g): s = slab_scene('area', 0., 1.5, (1, .5, .25), True)(e); s.add(s.mesh(*quad(5)), s.material(base=(.5, .5, .5), roughness=.3, specular=1.), T(0, 0, .01)); return mean(s.render(96, 72, 3, 2048 if g == 0 else 1024, glassShadows=g, **KW))
         a, b = gl(CAUSTICS), gl(TINTED); check('glossy floor under glass: same energy (3 %)', rel(b, a) < .03, [rnd(a), rnd(b)])
         m = {L: [mean(slab_scene(L)(e).render(96, 72, t, 64 if t == 0 else 512, glassShadows=TINTED, **dict(KW, maxBounces=12 if t == 0 else 0))) for t in (0, 3)] for L in ('sun', 'area')}; check('tier 0 pane shadow = tier 3 direct light (3 %)', max(rel(a, b) for a, b in m.values()) < .03, {k: [rnd(a), rnd(b)] for k, (a, b) in m.items()})
+def glass_tiers():
+    """Light samples and first bounces of the fast tiers pass glass as the Reference does: they took it for solid once, and what stood behind a pane was half as bright."""
+    det, live = {}, {}
+    with gpu_lock(), Engine() as e:
+        for L in ('sun', 'area', 'mesh', 'world'):
+            for name, kw in (('matt', {}), ('glossy', dict(floor_kw=dict(roughness=.3)))):
+                pic = lambda tier, n, **q: mean(slab_scene(L, **kw)(e).render(96, 72, tier, n, glassShadows=TINTED, **dict(KW, **q))); ref = pic(3, 256)
+                det[f'{L} {name}'] = [round(rel(pic(k, 128), ref), 4) for k in (1, 2)]; live[f'{L} {name}'] = [round(rel(pic(k, 32, denoiser=6), ref), 4) for k in (1, 2)]
+        check('Speed and Quality light a floor under glass as the Reference does (3 %)', max(max(v) for v in det.values()) < .03, det)
+        check('and so does the 3D view (4 %)', max(max(v) for v in live.values()) < .04, live); check('validation clean', e.info().validationErrors == 0)
 def glass_pictures():
     with gpu_lock(), Engine() as e:
         def pic(tier, g, n=512, **q):
@@ -60,7 +70,7 @@ def glass_pictures():
         # two faces reflect 7.7 %; tier 0 knows the front face only (4 %)
         check('film transparent glass: alpha 1 without, reflected part with', all(al[f'tier {t} film glass 0'][0] > .99 and abs(al[f'tier {t} film glass 1'][0] - a) < .015 and al[f'tier {t} film glass 1'][2] == 0 for t, a in ((3, .077), (0, .04))), al)
         check('validation clean', e.info().validationErrors == 0)
-def glass(): glass_energy(); glass_identity(); glass_pictures()
+def glass(): glass_energy(); glass_identity(); glass_tiers(); glass_pictures()
 
 # ---- subsurface ------------------------------------------------------------------------------------------------------------
 METHODS = dict(BURLEY=0, RANDOM_WALK=1, RANDOM_WALK_SKIN=2, RANDOM_WALK_LEGACY=3)
@@ -273,7 +283,7 @@ def lamps():
         check('lamp with nodes: tier 3 exact under the lamp and along the falloff (2 %); tier 0, which uses one mean brightness per lamp (lamp_gain.comp), lit within 25 %', abs(d['tier 3']['falloff'] - 1) < .02 and abs(d['tier 3']['below'] - 1) < .02 and abs(d['tier 0']['below'] - 1) < .25, d); check('validation clean', e.info().validationErrors == 0)
 
 SECTIONS = dict(lamps=lamps, media=media, glass=glass, sss=sss, motion=motion, displace=displace, catcher=catchers, blender=through_blender)
-PARTS = dict(catcher_scenes=catcher, ao=ao, glass_energy=glass_energy, glass_identity=glass_identity, glass_pictures=glass_pictures, sss_furnace=sss_furnace, sss_picture=sss_picture, displace_cracks=displace_cracks, displace_values=displace_values, displace_pictures=displace_pictures)
+PARTS = dict(catcher_scenes=catcher, ao=ao, glass_energy=glass_energy, glass_identity=glass_identity, glass_tiers=glass_tiers, glass_pictures=glass_pictures, sss_furnace=sss_furnace, sss_picture=sss_picture, displace_cracks=displace_cracks, displace_values=displace_values, displace_pictures=displace_pictures)
 def main(names):
     t = time.time()
     for n in names or SECTIONS:

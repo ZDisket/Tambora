@@ -1,6 +1,11 @@
 #version 460
+// VARIANT GLASS -DGLASS=1
 // Visibility of stored samples. mode 0: the pixel's own light sample (blocked: W = 0). mode 1: samples of its spatial partners; the partner traces ours.
+#ifdef GLASS
+#include "lib/trace_glass.glsl"
+#else
 #include "lib/vm_entry.glsl"
+#endif
 #include "lib/rt_visibility.glsl"
 #include "lib/rt_lowres.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;

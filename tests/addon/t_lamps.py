@@ -73,4 +73,31 @@ def gobos():
         d = [float(np.abs(blocks(q) - blocks(want)).mean() / blocks(want).mean()) for q in (got, full)]; flat = float(np.abs(blocks(want) - blocks(want).mean((0, 1))).mean() / blocks(want).mean()); check(f'picture in a lamp: {name}', max(d) < tol, f'difference from Cycles {d[0]:.3f}, Quality {d[1]:.3f}; the pattern itself {flat:.3f}')
 
 
-run(gobos, programs, choice)
+
+def skies():
+    """A sky that the Light Path node paints differently for the camera, reflections and everything else: balls of each kind of surface against Cycles, in every tier."""
+    sc = scene(); [bpy.data.objects.remove(o) for o in list(sc.objects) if o.type == 'MESH']; sc.camera.location = (0, 0, 12); sc.camera.data.type = 'ORTHO'; sc.camera.data.ortho_scale = 12; r = sc.render; r.resolution_x, r.resolution_y = 240, 48; t = sc.world.node_tree; bg = t.nodes['Background']; lp = t.nodes.new('ShaderNodeLightPath'); col = None
+    for ray, c in ((None, (.5, .5, .5, 1)), ('Is Glossy Ray', (.8, .1, .1, 1)), ('Is Camera Ray', (.1, .2, .8, 1))):
+        if ray is None: k = t.nodes.new('ShaderNodeRGB'); k.outputs[0].default_value = c; col = k.outputs[0]; continue
+        m = t.nodes.new('ShaderNodeMix'); m.data_type = 'RGBA'; i = [x for x in m.inputs if x.type == 'RGBA']; t.links.new(lp.outputs[ray], m.inputs[0]); t.links.new(col, i[0]); i[1].default_value = c; col = next(x for x in m.outputs if x.type == 'RGBA')
+    t.links.new(col, bg.inputs[0]); names = ('diffuse', 'mirror', 'rough metal', 'glass', 'rough glass')
+    for k, kw in enumerate((dict(Roughness=1.), dict(Metallic=1., Roughness=0.), dict(Metallic=1., Roughness=.35), {'Transmission Weight': 1., 'Roughness': 0.}, {'Transmission Weight': 1., 'Roughness': .3})):
+        m = bpy.data.materials.new(names[k]); b = next(x for x in m.node_tree.nodes if x.type == 'BSDF_PRINCIPLED'); b.inputs['Base Color'].default_value = (.9, .9, .9, 1); [setattr(b.inputs[n], 'default_value', v) for n, v in kw.items()]
+        if not k: b.inputs['Specular IOR Level'].default_value = 0.
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=24, radius=.9, location=(2.4 * (k - 2), 0, 0)); bpy.ops.object.shade_smooth(); bpy.context.object.data.materials.append(m)
+    ball = lambda a, k: a[17:31, 24 + 48 * k - 7:24 + 48 * k + 7].mean((0, 1)); sc.cycles.device = 'CPU'; sc.cycles.samples = 64; want = image(sc, 'CYCLES'); sc.tambora.samples = 64
+    for tier in ('ACCUMULATE', 'FULL', 'HYBRID', 'ULTRA', 'RASTER'):
+        sc.tambora.tier = tier; got = image(sc, 'TAMBORA'); d = {n: float(np.abs(ball(got, k) - ball(want, k)).max()) for k, n in enumerate(names)}; check(f'a sky with another look for reflections, {tier}', max(d.values()) < .06, ', '.join(f'{n} {v:.3f}' for n, v in d.items()))
+
+
+def panes():
+    """A sun that lights only reflections must not shine through glass: Raster showed its disc in windows and white patches on the floor."""
+    sc = scene(); [bpy.data.objects.remove(o) for o in list(sc.objects) if o.type == 'MESH']; sc.tambora.samples = 32; sc.tambora.tier = 'RASTER'
+    m = bpy.data.materials.new('pane'); b = next(x for x in m.node_tree.nodes if x.type == 'BSDF_PRINCIPLED'); b.inputs['Transmission Weight'].default_value = 1.; b.inputs['Roughness'].default_value = .1
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 0), scale=(20, 20, .1)); bpy.context.object.data.materials.append(m)
+    l = bpy.data.lights.new('sun', 'SUN'); l.energy = 3; l.angle = .02; o = add(sc, 'sun', l, (0, 0, -5)); o.rotation_euler = (np.pi, 0, 0); got = {}
+    for through in (True, False): o.visible_transmission = through; got[through] = float(image(sc, 'TAMBORA').max())
+    check('Raster: a sun without transmission visibility stays out of glass, with it the glass shows it', got[False] < .01 < .1 < got[True], str(got))
+
+
+run(gobos, programs, choice, skies, panes)

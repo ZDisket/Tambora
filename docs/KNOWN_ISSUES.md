@@ -25,7 +25,7 @@ Tambora 0.1.0. If you run into something that is not listed here, please [open a
 
 ## 3D view and Preview Animation
 
-- Rooms lit only through windows are grainy and a little too dark at first. Area lights with *Portal* switched on in the windows help a lot.
+- Rooms lit only through windows are a little grainy at first. Area lights with *Portal* switched on in the windows help a lot.
 - Glass casts evenly dark shadows without bright caustics. Ribbed glass can glint.
 - Thin chrome, stacked transparent layers and reflections of grass or trees can be grainy or blurred.
 - Rooms full of fog come out up to 16 % darker than in a final render. Light through glass into fog is missing.

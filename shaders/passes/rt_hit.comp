@@ -16,6 +16,7 @@
 #include "lib/rt_tiles.glsl"
 #include "lib/rt_lowres.glsl"
 #include "lib/sss_start.glsl"
+#include "lib/glass.glsl"
 layout(local_size_x = 64) in;
 // p[0] hits, p[1] paths, p[2] queue in, p[3] counters, p[4] queue of rays that fly on, p[5] shadow requests, p[6] tail paths, p[7] tail queue
 const uint CNT_AGAIN = 10u, CNT_TAIL = 11u;
@@ -34,10 +35,12 @@ void body(BSDF_REF Bsdf b) {
         s.P = miss ? p.D * 1e6 : p.O + p.D * h.t; s.N = s.Ng = s.I = -p.D; s.Pobj = s.P; s.Nobj = s.N; s.dPdx = s.dPdy = vec3(0); s.bary = s.dbdx = s.dbdy = vec2(0); s.inst = s.prim = s.mesh = s.material = NONE; s.backface = false; s.time = F.shutterTime; s.volumeDensity = vec3(0); s.rayLength = h.t; s.coneWidth = 0.0;
         if (miss) for (uint k = 0u; k < F.sunCount; k++) { vec3 L; float q; if (!hitSun(k, p.D, L, q)) continue; Light l = getLight(k); if ((l.instance & kind) == 0u || (l.flags & LIGHT_MIS) == 0u || !lightReaches(k, l.flags, p.flags >> RECEIVER_SHIFT & 31u)) continue; addE(i, L * FACTOR(l.factors) * p.pdf / (p.pdf + pickCount(i, k) * q), l.lightGroup); }
         if (miss && (F.envHidden & kind) != 0u) return;
-        if (miss) { lid = envId(); lp = envPdf(p.O, p.D); Le = envRadiance(p.D); } else { vec2 luv; lid = h.inst - F.instanceCount; if (!hitLight(lid, p.O, p.D, h.t, Le, lp, luv)) Le = vec3(0); s.bary = luv; s.prim = lid; prog = getLight(lid).pc; s.rayLength = lampRayLength(getLight(lid), p.O, p.D, h.t); s.P = p.O + p.D * s.rayLength; lampSurface(getLight(lid), s); }
-    } else { s = loadSurface(h.inst, h.prim, h.bary, p.D, h.t, p.width + p.spread * h.t, F.shutterTime); prog = getMat(s.material).pcSurface; }
+        if (miss) { lid = envId(); lp = envPdf(p.O, p.D); Le = envRadianceTo(p.D, p.flags); } else { vec2 luv; lid = h.inst - F.instanceCount; if (!hitLight(lid, p.O, p.D, h.t, Le, lp, luv)) Le = vec3(0); s.bary = luv; s.prim = lid; prog = getLight(lid).pc; s.rayLength = lampRayLength(getLight(lid), p.O, p.D, h.t); s.P = p.O + p.D * s.rayLength; lampSurface(getLight(lid), s); }
+    } else { s = loadSurface(h.inst, h.prim, h.bary, p.D, h.t, p.width + p.spread * h.t, F.shutterTime); prog = getMat(s.material).pcSurface;
+        if ((p.flags & PS_GLASS_STRAIGHT) != 0u && (getMat(s.material).flags & MAT_REFRACTS) != 0u) { p.flags |= PS_AUX_DONE; if ((RT.flags & RTF_REALTIME) != 0u && (surfFlags(SURF(RT.surf, i)) & SF_HALF) != 0u) p.pdf = -p.pdf; /* four pixels share this ray: their light samples stand for all direct light (rt_shade.comp) */ X2R(i).kind = X2_TAIL; PathBuf(pc.p[6] + SZ_PATH * i).p = p; push(CNT_TAIL, pc.p[7], i); return; } // glass filters this ray: as the coloured filters below
+    }
     s.pathFlags = p.flags & 255u; s.depth = 1u; s.diffuseDepth = p.depths >> 6 & 63u; s.glossyDepth = p.depths >> 12 & 63u; s.transmitDepth = p.depths >> 18 & 63u; s.transparentDepth = tp;
-    bsdfInit(b, s.Ng, !s.backface); b.Ns = s.N; if ((p.flags & PS_DIFFUSE_SEEN) != 0u) b.flags |= ((F.flags & FR_CAUSTICS_REFLECT) == 0u ? BFL_NO_REFLECT_CAUSTICS : 0u) | ((F.flags & FR_CAUSTICS_REFRACT) == 0u ? BFL_NO_REFRACT_CAUSTICS : 0u); b.flags |= BFL_THIN_TRANSPARENT; if (coarseFar(p.spread)) b.flags |= BFL_COARSE; gNodeSeed = hash2(i, 1u); if (prog != NONE) vmSurface(prog, s, b);
+    bsdfInit(b, s.Ng, !s.backface); b.Ns = s.N; if ((p.flags & PS_DIFFUSE_SEEN) != 0u) b.flags |= ((F.flags & FR_CAUSTICS_REFLECT) == 0u ? BFL_NO_REFLECT_CAUSTICS : 0u) | ((F.flags & FR_GLASS_OPAQUE) != 0u || (F.flags & (FR_CAUSTICS_REFRACT | FR_GLASS_TINTED)) == 0u ? BFL_NO_REFRACT_CAUSTICS : 0u); b.flags |= BFL_THIN_TRANSPARENT; if (coarseFar(p.spread)) b.flags |= BFL_COARSE; gNodeSeed = hash2(i, 1u); if (prog != NONE) vmSurface(prog, s, b);
     if (miss || lightHit) {
         if (!miss) { Light l = getLight(lid); if (prog != NONE) Le *= b.emission / l.gain; Le *= (l.flags & LIGHT_MIS) == 0u || !lightReaches(lid, l.flags, p.flags >> RECEIVER_SHIFT & 31u) ? 0.0 : FACTOR(l.factors); } addE(i, Le * p.pdf / (p.pdf + pickCount(i, lid) * lp), lightGroupOf(lid)); if (miss || tp >= min(F.transparentBounces, 254u)) return;
         p.depths += 1u << 24; p.tmin = h.t * (1.0 + 4e-6) + 1e-7; pb.p = p; push(CNT_AGAIN, pc.p[4], i); return;
@@ -58,22 +61,22 @@ void body(BSDF_REF Bsdf b) {
     bool sss = maxc(b.sssWeight) > 0.0; float ptot = bsdfPickTotal(b);
     #define SSS(wi, f, df, pdf) if (sss) { float c = max(dot(b.sssN, wi), 0.0) * INV_PI; f += b.sssWeight * c; df += b.sssWeight * c; pdf += avg3(b.sssWeight) / max(ptot, 1e-8) * c; }
     if ((b.count > 0 || sss) && F.aliasCount > 0u) {
-        float K = float(F.lightCandidatesLater), wsum = 0.0, pSel = 0.0, xi = rand1(g); vec3 fSel = vec3(0), dSel = vec3(0); LightSample best; uint bestId = NONE; vec2 cp = vec2(rand1(g), rand1(g)), u0 = rand2(g);
+        float K = float(F.lightCandidatesLater), wsum = 0.0, pSel = 0.0, share = 0.0, xi = rand1(g); vec3 fSel = vec3(0), dSel = vec3(0); LightSample best; uint bestId = NONE; vec2 cp = vec2(rand1(g), rand1(g)), u0 = rand2(g);
         for (uint k = 0u; k < F.lightCandidatesLater; k++) {
             float pp; uint id = aliasPick(F.lightAlias, F.aliasCount, (float(k) + cp.x) / K, fract(cp.y + 0.61803398875 * float(k)), pp); vec2 u = fract(u0 + float(k) * vec2(0.7548776662466927, 0.5698402909980532)); LightSample l = evalLight(id, u, s.P); if (!l.valid || 1u > l.maxBounces || !lightReaches(id, l.flags, receiver)) continue;
             if (bumpedPast(s, b.Ns, l.wi)) continue;
-            float pb2; vec3 df; vec3 f = bsdfEval(b, wo, l.wi, pb2, df); SSS(l.wi, f, df, pb2) vec3 fd = df * l.factors.x, fs = (f - df) * (dot(l.wi, s.Ng) < 0.0 ? l.factors.z : l.factors.y); f = fd + fs; if (maxc(f) <= 0.0) continue;
-            float q = pp * l.pdf * K, mis = l.delta || (l.flags & LIGHT_MIS) == 0u ? 1.0 : q / (q + pb2); vec3 c = f * l.Le * mis; float t = lum(c) * l.aim, w = t / q; if (!(w > 0.0) || !finite1(w)) continue; wsum += w; float r = w / wsum; if (xi < r) { xi /= r; best = l; bestId = id; fSel = c; dSel = fd * l.Le * mis; pSel = t; } else xi = (xi - r) / (1.0 - r); xi = min(xi, 0.99999994);
+            float pb2; vec3 df; vec3 f = bsdfEval(b, wo, l.wi, pb2, df); SSS(l.wi, f, df, pb2) vec3 raw = f, fd = df * l.factors.x * l.toDiffuse, fs = (f - df) * (dot(l.wi, s.Ng) < 0.0 ? l.factors.z * l.toTransmit : l.factors.y * l.toGlossy); f = fd + fs; if (maxc(f) <= 0.0) continue;
+            float q = pp * l.pdf * K, mis = l.delta || (l.flags & LIGHT_MIS) == 0u ? 1.0 : q / (q + pb2); vec3 c = f * l.Le * mis; float t = lum(c) * l.aim, w = t / q; if (!(w > 0.0) || !finite1(w)) continue; wsum += w; float r = w / wsum; if (xi < r) { xi /= r; best = l; bestId = id; fSel = c; dSel = fd * l.Le * mis; pSel = t; share = glassShare(p.flags, PS_GLASS_STRAIGHT | PS_DIFFUSE_SEEN, df, raw); } else xi = (xi - r) / (1.0 - r); xi = min(xi, 0.99999994);
         }
         if (bestId != NONE) {
             float W = wsum / pSel; x.pad = lightGroupOf(bestId); ShadowReq r; vec3 O = dot(best.wi, s.Ng) < 0.0 ? s.P : terminatorLift(s), lo = offsetOrigin(O, s.Ng, best.wi) + best.wi * min(fibreExit(s.inst, s.prim, s.bary, s.Ng, best.wi, s.time), 0.999 * best.dist); vec3 to = best.wi; float d = 1e30; if (best.dist < 1e29) { to = s.P + best.wi * best.dist - lo; d = length(to); to /= max(d, 1e-20); } r.O = lo; r.D = to; r.tmax = (best.flags & LIGHT_CAST_SHADOW) == 0u || (RT.flags & RTF_OPEN) != 0u ? -d : d < 1e29 ? d * (1.0 - 1e-4) : d; r.pixel = i; r.L = fSel * W; r.Ldiff = dSel * W;
-            r.light = bestId | (best.program ? 0x80000000u : 0u); r.uv = best.uv; r.cat = (dot(best.wi, s.Ng) < 0.0 ? CAT_TRANS : CAT_GLOSSY) | 8u; r.width = s.coneWidth; r.spread = 0.0; if (finite3(r.L)) { uint n = atomicAdd(RwU32(pc.p[3] + 4ul * CNT_SHADOW).v, 1u); ShadowBuf(pc.p[5] + SZ_SHADOW * n).r = r; }
+            r.light = bestId | (best.program ? 0x80000000u : 0u); r.uv = best.uv; r.cat = (dot(best.wi, s.Ng) < 0.0 ? CAT_TRANS : CAT_GLOSSY) | 8u | uint(share * 65535.0 + 0.5) << 16; r.width = s.coneWidth; r.spread = 0.0; if (finite3(r.L)) { uint n = atomicAdd(RwU32(pc.p[3] + 4ul * CNT_SHADOW).v, 1u); ShadowBuf(pc.p[5] + SZ_SHADOW * n).r = r; }
         }
     }
     if ((RT.flags & RTF_REALTIME) != 0u) { // real time: light beyond x2 comes from the cache ; one pixel in tailMod sends a ray that keeps the cache filled
         vec3 d, sp, n; float r; bsdfAlbedo(b, wo, d, sp, r, n); d += sp; x.pad = packE5(maxc(d) > 1.5 ? min(d, vec3(64)) : min(d, vec3(1))); /* a coat of weight 50 gives back more than it gets, as in Cycles; others only by the error of the fit */ uvec2 q = uvec2(i % F.width, i / F.width);
         if (RT.tailMod <= 1u || hash2(q.x, q.y) % RT.tailMod == RT.frame % RT.tailMod) {
-            x.Td = packC(vec3(1)); p.T = vec3(1); p.D = sampleCosine(rand2(g), s.Ng); p.O = offsetOrigin(s.P, s.Ng, p.D); p.pdf = max(dot(p.D, s.Ng), 1e-4) * INV_PI; p.depths = 2u | 2u << 6; p.flags = PF_DIFFUSE | PF_REFLECT | CAT_DIFFUSE << CAT_SHIFT | PS_AUX_DONE | PS_DIFFUSE_SEEN | receiver << RECEIVER_SHIFT; p.tmin = fibreExit(s.inst, s.prim, s.bary, s.Ng, p.D, s.time); p.width = s.coneWidth; p.spread = 0.25; p.minPdf = p.pdf; PathBuf(pc.p[6] + SZ_PATH * i).p = p; push(CNT_TAIL, pc.p[7], i);
+            x.Td = packC(vec3(1)); p.T = vec3(1); p.D = sampleCosine(rand2(g), s.Ng); p.O = offsetOrigin(s.P, s.Ng, p.D); p.pdf = max(dot(p.D, s.Ng), 1e-4) * INV_PI; p.depths = 2u | 2u << 6; p.flags = PF_DIFFUSE | PF_REFLECT | CAT_DIFFUSE << CAT_SHIFT | PS_AUX_DONE | PS_DIFFUSE_SEEN | ((F.flags & FR_GLASS_TINTED) != 0u ? PS_GLASS_STRAIGHT : 0u) | receiver << RECEIVER_SHIFT; p.tmin = fibreExit(s.inst, s.prim, s.bary, s.Ng, p.D, s.time); p.width = s.coneWidth; p.spread = 0.25; p.minPdf = p.pdf; PathBuf(pc.p[6] + SZ_PATH * i).p = p; push(CNT_TAIL, pc.p[7], i);
         }
         X2R(i) = x; return;
     }
@@ -92,7 +95,7 @@ void body(BSDF_REF Bsdf b) {
                 if (feeds && !sing) x.pad = floatBitsToUint(max(dot(bs.wi, s.Ng), 0.0) * INV_PI / bs.pdf);
                 x.Td = packC(Td); x.Ts = packC(max(T - Td, vec3(0))); bool refl = dot(bs.wi, s.Ng) >= 0.0; uint k = (bs.kind & BK_DIFFUSE) != 0u ? CAT_DIFFUSE : refl && (bs.kind & BK_TRANSMIT) == 0u ? CAT_GLOSSY : CAT_TRANS; bool last = 2u > F.maxBounces; p.depths += 1u;
                 if (k == CAT_DIFFUSE) { last = last || s.diffuseDepth + 1u > F.diffuseBounces; p.depths += 1u << 6; } else if (k == CAT_GLOSSY) { last = last || s.glossyDepth + 1u > F.glossyBounces; p.depths += 1u << 12; } else { last = last || s.transmitDepth + 1u > F.transmissionBounces; p.depths += 1u << 18; }
-                uint f = (k == CAT_DIFFUSE ? PF_DIFFUSE : PF_GLOSSY) | (refl ? PF_REFLECT : PF_TRANSMIT) | (sing ? PF_SINGULAR : 0u) | (p.flags & ~(255u | PS_SINGULAR_ONLY)) | (k == CAT_DIFFUSE ? PS_DIFFUSE_SEEN : 0u); if (feeds && last) x.pad = NONE; p.flags = f | PS_AUX_DONE | (last ? PS_LAST : 0u);
+                uint f = (k == CAT_DIFFUSE ? PF_DIFFUSE : PF_GLOSSY) | (refl ? PF_REFLECT : PF_TRANSMIT) | (sing ? PF_SINGULAR : 0u) | (p.flags & ~(255u | PS_SINGULAR_ONLY)) | (k == CAT_DIFFUSE ? PS_DIFFUSE_SEEN : 0u); if ((F.flags & FR_GLASS_TINTED) != 0u && rand1(g) < glassShare(p.flags, PS_GLASS_STRAIGHT | PS_DIFFUSE_SEEN, df, bs.f)) f |= PS_GLASS_STRAIGHT; if (feeds && last) x.pad = NONE; p.flags = f | PS_AUX_DONE | (last ? PS_LAST : 0u);
                 p.T = vec3(1); p.pdf = sing ? 0.0 : bs.pdf; p.D = bs.wi; p.O = offsetOrigin(s.P, s.Ng, bs.wi); p.tmin = fibreExit(s.inst, s.prim, s.bary, s.Ng, bs.wi, s.time); p.width = s.coneWidth; p.spread = max(p.spread, bs.roughness * 0.25); if (!sing) p.minPdf = min(p.minPdf, bs.pdf); PathBuf(pc.p[6] + SZ_PATH * i).p = p; push(CNT_TAIL, pc.p[7], i);
             }
         }

@@ -1,7 +1,12 @@
 #version 460
+// VARIANT GLASS -DGLASS=1
 // Temporal reuse: merges each pixel's fresh light and indirect samples with the reservoirs the same surface point had one frame ago (two techniques, balance
 // heuristic weighted by confidence). Light samples are re-evaluated with today's lights, so only their choice is old, never their value.
+#ifdef GLASS
+#include "lib/trace_glass.glsl"
+#else
 #include "lib/vm_entry.glsl"
+#endif
 #include "lib/rt_visibility.glsl"
 #include "lib/rt_history.glsl"
 #include "lib/rt_images.glsl"

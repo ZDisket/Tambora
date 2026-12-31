@@ -53,7 +53,7 @@ void lightAt(vec3 P, vec3 D, vec3 W, uint bounces, uint cat, uint px, float widt
     uint K = bounces == 0u ? F.lightCandidates : F.lightCandidatesLater; /* as lightK of pt_shade: the next hit weights its emission against this count */ float sum = 0.0, xi = rand1(g), tS = 0.0; vec2 cp = rand2(g), u0 = rand2(g); vec3 fS = vec3(0); LightSample best; uint bid = NONE;
     for (uint k = 0u; k < K; k++) {
         float pp, pb; uint id = aliasPick(F.lightAlias, F.aliasCount, (float(k) + cp.x) / float(K), fract(cp.y + 0.61803398875 * float(k)), pp); LightSample l = evalLight(id, fract(u0 + float(k) * vec2(0.7548776662466927, 0.5698402909980532)), P); if (!l.valid || bounces > l.maxBounces) continue;
-        vec3 f = mixEval(dot(D, l.wi), pb) * l.Le * l.factors.w; float q = pp * l.pdf * float(K); f *= l.delta || (l.flags & LIGHT_MIS) == 0u ? 1.0 : q / (q + pb);
+        vec3 f = mixEval(dot(D, l.wi), pb) * l.Le * l.toDiffuse * l.factors.w; float q = pp * l.pdf * float(K); f *= l.delta || (l.flags & LIGHT_MIS) == 0u ? 1.0 : q / (q + pb);
         float t = lum(f * W) * l.aim, w = t / q; if (!(w > 0.0) || !finite1(w)) continue; sum += w; float r = w / sum; if (xi < r) { xi /= r; best = l; bid = id; fS = f; tS = t; } else xi = (xi - r) / (1.0 - r); xi = min(xi, 0.99999994);
     }
     if (bid == NONE) return; ShadowReq r; r.O = P; r.D = best.wi; float d = best.dist < 1e29 ? best.dist * (1.0 - 1e-4) : 1e30; r.tmax = (best.flags & LIGHT_CAST_SHADOW) == 0u ? -d : d; r.pixel = px; r.L = fS * W * (sum / tS); r.Ldiff = vec3(0); r.light = bid | (best.program ? 0x80000000u : 0u); r.uv = best.uv; r.cat = (cat == CAT_NONE ? CAT_VOLUME : cat | (bounces > 0u ? 8u : 0u)) | snap; r.width = width; r.spread = 0.0;

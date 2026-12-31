@@ -33,6 +33,9 @@ void Renderer::setupLights(uint32_t sample) {
     // camera frustum slices for directional lights
     const Affine& M = f_.cam.toWorld; const D3 eye = {M.r0.w, M.r1.w, M.r2.w}, cx = {M.r0.x, M.r1.x, M.r2.x}, cy = {M.r0.y, M.r1.y, M.r2.y}, cz = {M.r0.z, M.r1.z, M.r2.z}; const vec4 F = sc_.cam.frustum; const bool ortho = sc_.cam.type == CAM_ORTHO, pano = sc_.cam.type > CAM_ORTHO;
     const double farD = std::min<double>(sc_.cam.farClip, len(eye - mid) + R);
+    // Clouds or hills kilometres wide around a room would leave its shadows a few texels: the first slice then follows the distance of most objects (in steps of two, so that a moving camera changes it rarely)
+    double s0 = 0.06; const double most = sc_.nearHalf(&eye.x); if (most > 0) while (farD * s0 > 4 * most && s0 > 1e-5) s0 *= 0.5;
+    const std::vector<double> slices = {s0, s0 < 0.06 ? std::sqrt(s0) : 0.25, 1.0};
     auto directional = [&](D3 toLight, const std::vector<double>& split, double j0, double j1) {
         D3 t, b; frameOf(toLight, t, b); double z0 = sc_.cam.nearClip;
         for (double s : split) {
@@ -59,7 +62,7 @@ void Renderer::setupLights(uint32_t sample) {
         const Light& l = sc_.lights[i]; const uint32_t nt = tilesFor(l);
         T0Light t{}; t.id = i; t.weight = weight(i); t.firstTile = (uint32_t)tiles.size(); t.kind = 0; t.size = std::max(l.sizeX, l.type >= LIGHT_RECT && l.type <= LIGHT_ELLIPSE ? l.sizeY : 0.f);
         const double u0 = accumulate ? fr(vdc(3, q + 1) + 0.754877666 * i + ss) : 0.5, u1 = accumulate ? fr(vdc(5, q + 1) + 0.569840291 * i + ss) : 0.5; const D3 dir = d3(l.dir), ax = d3(l.axisX), ay = d3(l.axisY);
-        if (l.type == LIGHT_SUN) { t.kind = 1; D3 a, b, L = dir * -1; frameOf(L, a, b); const double r = accumulate ? std::tan(l.spread) * std::sqrt(u0) : 0, p = 2 * PI * u1; L = norm(L + a * (r * std::cos(p)) + b * (r * std::sin(p))); t.q = f3(L); t.size = std::tan(l.spread); if (nt) directional(L, {0.06, 0.25, 1.0}, u0, u1); }
+        if (l.type == LIGHT_SUN) { t.kind = 1; D3 a, b, L = dir * -1; frameOf(L, a, b); const double r = accumulate ? std::tan(l.spread) * std::sqrt(u0) : 0, p = 2 * PI * u1; L = norm(L + a * (r * std::cos(p)) + b * (r * std::sin(p))); t.q = f3(L); t.size = std::tan(l.spread); if (nt) directional(L, slices, u0, u1); }
         else {
             D3 q = d3(l.pos); if (accumulate) { if (l.type == LIGHT_RECT) q = q + ax * (l.sizeX * (2 * u0 - 1)) + ay * (l.sizeY * (2 * u1 - 1)); else if (l.type == LIGHT_ELLIPSE) { const double r = std::sqrt(u0), p = 2 * PI * u1; q = q + ax * (l.sizeX * r * std::cos(p)) + ay * (l.sizeY * r * std::sin(p)); } else { const double z = 1 - 2 * u0, r = std::sqrt(std::max(0.0, 1 - z * z)), p = 2 * PI * u1; q = q + D3{r * std::cos(p), r * std::sin(p), z} * (double)l.sizeX; } }
             t.q = f3(q); const double n = std::max(R * 2e-4, 1e-4); D3 a, b; frameOf(dir, a, b);

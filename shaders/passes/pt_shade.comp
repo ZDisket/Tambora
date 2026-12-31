@@ -25,7 +25,7 @@ void aovWrite(uint hash, vec3 c, float v);
 #include "lib/alpha_resolve.glsl"
 #ifdef CACHE // tiers 1 and 2 in real time: paths end in the world-space cache at the first rough surface
 #include "lib/rt_cache.glsl"
-#define NO_LAMPS (p.pdf < 0.0) // a ray from a medium in front of the camera: its march has counted what light sampling reaches (t0_volume.comp)
+#define NO_LAMPS (p.pdf < 0.0) // a ray from a medium in front of the camera: its march has counted what light sampling reaches (t0_volume.comp) ; or one behind glass whose surface has all of that from its light samples (rt_hit.comp)
 #else
 #define NO_LAMPS false
 #endif
@@ -174,7 +174,7 @@ void shadePath(BSDF_REF Bsdf b, uint px, HitRec h) {
             if (miss && !bg && (F.envHidden & kind) != 0u) return;
             if (miss) {
                 lid = envId(); if ((p.flags & PF_SINGULAR) == 0u && p.pdf > 0.0) lp = envPdf(p.O, p.D); // only the MIS calculation uses the map's density
-                if ((p.flags & (PF_CAMERA | PF_SINGULAR)) != 0u && F.envPc != NONE) { prog = F.envPc; s.dPdx = vec3(p.spread); } else Le = NO_LAMPS ? F.envAverage : envRadiance(p.D);
+                if ((p.flags & (PF_CAMERA | PF_SINGULAR)) != 0u && F.envPc != NONE) { prog = F.envPc; s.dPdx = vec3(p.spread); } else Le = NO_LAMPS ? ((p.flags & PF_VOLUME) != 0u ? F.envAverage : vec3(0)) : envRadianceTo(p.D, p.flags);
             } else { vec2 luv; lid = h.inst - F.instanceCount; if (!hitLight(lid, p.O, p.D, h.t, Le, lp, luv)) Le = vec3(0); s.bary = luv; s.prim = lid; prog = getLight(lid).pc; s.rayLength = lampRayLength(getLight(lid), p.O, p.D, h.t); s.P = p.O + p.D * s.rayLength; lampSurface(getLight(lid), s); }
         } else {
             // The final MIS ray collects emission only. Test the actual material: even
@@ -285,7 +285,7 @@ void shadePath(BSDF_REF Bsdf b, uint px, HitRec h) {
             if ((sides & (dot(b.Ns, l.wi) > 0.0 ? LF_R : LF_T)) == 0u || bumpedPast(s, b.Ns, l.wi)) continue;
             float pb2; vec3 df; vec3 raw = bsdfEval(b, wo, l.wi, pb2, df);
             if (directSss) sssLobe(b, l.wi, raw, df, pb2);
-            bool trans = dot(l.wi, s.Ng) < 0.0; vec3 fd = df * l.factors.x, fs = (raw - df) * (trans ? l.factors.z : l.factors.y); vec3 f = fd + fs; if (maxc(f) <= 0.0) continue;
+            bool trans = dot(l.wi, s.Ng) < 0.0; vec3 fd = df * l.factors.x * l.toDiffuse, fs = (raw - df) * (trans ? l.factors.z * l.toTransmit : l.factors.y * l.toGlossy); vec3 f = fd + fs; if (maxc(f) <= 0.0) continue;
             float q = pp * l.pdf, mis = l.delta || (l.flags & LIGHT_MIS) == 0u ? 1.0 : q * float(K) / (q * float(K) + pb2);
 #ifdef CACHE
             if (rest && !got) mis = 1.0; // neither a ray nor the cache brings the rest

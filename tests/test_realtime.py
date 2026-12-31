@@ -177,14 +177,15 @@ def coat_floor(g, e):
 
 @part
 def blotches(g, e):
-    """Light samples that live long leave noise that stands still, and a denoiser keeps it: blotches on plain walls while the camera moves. Behind a denoiser they live for one frame, without one for 20 (rtCaps)"""
+    """Light samples that live long leave noise that stands still, and a denoiser keeps it: blotches on plain walls while the camera moves. Behind a denoiser they live for one frame, without one for 20 (rtCaps).
+    Compared with long life and spatial reuse (direct=2), which had the blotches: Open Image Denoise 3 now does without that reuse, and there long life alone hardly shows any more"""
     items = []; W = 256; N = 10
     for nm, make in (('mirrors and glass', glossy), ('60 lamps', lambda e: many_lights(e, n=60))):
         def run(caps, d, **kw):
             with patch.dict(os.environ, {'TAMBORA_CAPS': caps} if caps else {}): s = make(e); v = live(s, N, W, W, 2, each=lambda k: s.camera((.05 * (k - N + 1), -4.9, 1), (.03 * (k - N + 1), 0, 1), 30, 1.), denoiser=d, **kw)[-1]
             return s, v
         s, _ = run('', 0); r, m = truth(s, W, W, 512); q = np.minimum(r, 4); err = lambda v: float(np.abs(np.minimum(v, 4) - q)[m].mean() / q[m].mean()); items.append((f'{nm}: tier 3', r))
-        for d, dn in ((10, 'Open Image Denoise 3'), (5, 'NRD')): v = [run(c, d)[1] for c in ('', '20,10')]; f = [err(x) for x in v]; items += [(f'{dn}: {f[0]:.3f}', v[0]), (f'{dn}, long life: {f[1]:.3f}', v[1])]; g.check(f'{nm}, camera on the move, {dn}: less error than with long-lived samples', f[0] < .98 * f[1], f'{f[0]:.4f}, long life {f[1]:.4f}')
+        for d, dn in ((10, 'Open Image Denoise 3'), (5, 'NRD')): v = [run('', d)[1], run('20,10', d, direct=2)[1]]; f = [err(x) for x in v]; items += [(f'{dn}: {f[0]:.3f}', v[0]), (f'{dn}, long life: {f[1]:.3f}', v[1])]; g.check(f'{nm}, camera on the move, {dn}: less error than with long-lived samples', f[0] < .98 * f[1], f'{f[0]:.4f}, long life {f[1]:.4f}')
         f = [err(run(c, 0, antialiasing=0)[1]) for c in ('', '1,1')]; g.check(f'{nm}: without a denoiser they live long, for less noise', f[0] < .97 * f[1], f'error {f[0]:.4f}, with a short life {f[1]:.4f}')
     sheet(RES / 'blotches.png', items, 5, 'Camera on the move in real time, tier 2')
 

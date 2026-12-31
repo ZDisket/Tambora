@@ -20,7 +20,7 @@ std::vector<PipeDesc> Renderer::wanted(const Plan& P) {
                               "rt_args.comp", "rt_cache.comp", "rt_change.comp", "rt_compose.comp", "rt_cross.comp", "rt_di_init.comp", "rt_gi_init.comp", "rt_fog.comp", "rt_own.comp", "rt_pack.comp", "rt_taa.comp", "rt_oidn.comp", "rt_oidn.comp:OUT", "rt_step.comp", "rt_tiles.comp", "rt_lowres.comp", "rt_quads.comp", "rt_dup.comp", "rt_empos.comp",
                               "fsr3.comp", "fsr3.comp:PREPARE", "fsr3.comp:LUMA", "fsr3.comp:PYRAMID", "fsr3.comp:SHADING", "fsr3.comp:REACT", "fsr3.comp:INSTABILITY", "fsr3.comp:ACCUMULATE", "fsr3.comp:ACCUMULATE_SHARP", "fsr3.comp:SHARPEN", "fsr3.comp:ALPHA", "t0_ao.comp", "t0_composite.comp", "t0_composite.comp:MEDIA", "t0_sss.comp"}) add(k, false);
     }
-    if (P.scene && (P.tier == 1 || P.tier == 2) && !P.live) add(P.still ? "pt_shade.comp:STILL_LOOP" : "pt_shade.comp:LOOP", true); // loopPipe() asks for it when a scene needs it
+    if (P.scene && (P.tier == 1 || P.tier == 2) && !P.live && !P.glass) add(P.still ? "pt_shade.comp:STILL_LOOP" : "pt_shade.comp:LOOP", true); // loopPipe() asks for it when a scene needs it
     if (P.scene) { // rasters, made at first draw
         if (P.tier == 0 || P.raster) { for (int k = 0; k < 5; k++) want.push_back(PipeDesc::raster(visDesc(k, k % 3 ? P.trace : std::vector<uint32_t>{}))); for (auto k : {"cam_cull.comp", "cam_cull.comp:BOXES", "cam_cull.comp:TRIS", "cam_cull.comp:COUNT", "cam_cull.comp:EMIT", "cam_hzb.comp", "cam_hzb.comp:REDUCE"}) add(k, false); }
         if (P.tier == 0) {
@@ -46,16 +46,16 @@ std::vector<PipeDesc> Renderer::wanted(const Plan& P) {
             catch (const Error&) { return false; }
         }();
         add("rt_hit.comp", true); add(sortedGbuf ? "rt_gbuf.comp:SORTED" : "rt_gbuf.comp", true); add("rt_shade.comp", true);
-        if (live) ray("rt_temporal.comp", P.trace);
+        if (live) ray(glass ? "rt_temporal.comp:GLASS" : "rt_temporal.comp", shadow);
         if (live && P.blur) for (uint32_t k = 0; k < 4; k++) want.push_back(PipeDesc::compute("rt_dof.comp", {k}));
         if (live && P.upscale) for (const char* k : {"fsr3.comp", "fsr3.comp:PREPARE", "fsr3.comp:LUMA", "fsr3.comp:PYRAMID", "fsr3.comp:SHADING", "fsr3.comp:REACT", "fsr3.comp:INSTABILITY", P.sharpen ? "fsr3.comp:ACCUMULATE_SHARP" : "fsr3.comp:ACCUMULATE", "fsr3.comp:SHARPEN", "fsr3.comp:ALPHA"}) add(k, false);
-        ray("rt_vis.comp", P.trace); ray("rt_shadow.comp", P.trace); ray("pt_shadow.comp", P.trace);
+        for (const char* k : {"rt_vis.comp", "rt_shadow.comp", "pt_shadow.comp"}) ray((glass ? std::string(k) + ":GLASS" : std::string(k)).c_str(), shadow);
         if (P.emit) add("rt_emit.comp", true);
         if (!live) {
             add("pt_sort.comp", false);
             if (P.lightGroups) add("rt_shade.comp:GROUPS", true);
             if (P.sss) { add("pt_sss.comp", false); if (P.still) add("pt_shade.comp", true); /* sharp paths then do without the light cache (rtWavefront) */ }
-            if (P.sss || P.catcher) { add("pt_args.comp", false); if (glass) ray("pt_shadow.comp:GLASS", shadow); }
+            if (P.sss || P.catcher) { add("pt_args.comp", false); }
         }
     } else {
         add("pt_shade.comp", true); add("pt_sort.comp", false); ray(glass ? "pt_shadow.comp:GLASS" : "pt_shadow.comp", shadow);

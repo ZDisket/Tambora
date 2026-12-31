@@ -1,14 +1,8 @@
 #version 460
 // VARIANT GLASS -DGLASS=1
 // Resolves shadow requests and adds the surviving light to the film
-#ifdef GLASS // tinted glass shadows: refractive surfaces filter the light, which needs their closures (lib/glass.glsl)
-#define VM_NO_RAYS 1
-#define SHADOW_TRANSMISSION 1
-#include "lib/spec.glsl"
-#include "lib/surface.glsl"
-#include "lib/vm.glsl"
-#include "lib/trace.glsl"
-
+#ifdef GLASS
+#include "lib/trace_glass.glsl"
 #else
 #include "lib/vm_entry.glsl"
 #include "lib/trace.glsl"
@@ -16,47 +10,6 @@
 #include "lib/path.glsl"
 #include "lib/shadow_film.glsl"
 layout(local_size_x = 64) in;
-#ifdef GLASS
-// Transmittance for light that meets glass straight on (share of it) and for light that glass would bend away (the rest)
-vec3 traceGlass(vec3 O, vec3 D, float tmax, float width0, float spread, float share, uint blockers) {
-    if (!raySane(O, D, 0.0, tmax)) return vec3(0); vec3 A = vec3(1), V = vec3(1); uint n = 0u, boxes = 0u;
-    rayQueryEXT q; rayQueryInitializeEXT(q, accelerationStructureEXT(F.tlas), gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullBackFacingTrianglesEXT | (blockers != ~0u ? gl_RayFlagsNoOpaqueEXT : 0u), RAY_SHADOW, O, 0.0, D, tmax);
-    // An opaque hit usually makes all the transparency work unnecessary. Keep a
-    // small batch in traversal order. Flush full batches even on deep foliage,
-    // so there is no limit on the number of layers apart from MAX_CANDIDATES.
-    const uint KEEP = 6u;
-    uint ids[KEEP], prims[KEEP]; vec3 hits[KEEP];
-    bool more = true;
-    while (more) {
-        uint kept = 0u;
-        while (kept < KEEP) {
-            more = rayQueryProceedEXT(q);
-            if (!more) break;
-            if (++n > MAX_CANDIDATES) { rayQueryTerminateEXT(q); return vec3(0); } uint id = rayQueryGetIntersectionInstanceIdEXT(q, false); if (id >= F.instanceCount || (blockers >> (getInst(id).linkSets >> 8u) & 1u) == 0u) continue; // light linking: as traceShadowLinked
-            uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, false); vec2 b; float t; if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionAABBEXT) { if (++boxes > MAX_BOXES) { rayQueryTerminateEXT(q); return vec3(0); } n--; if (!fibreBox(id, prim, O, D, 0.0, tmax, t, b)) continue; } else { t = rayQueryGetIntersectionTEXT(q, false); b = rayQueryGetIntersectionBarycentricsEXT(q, false); fibreRemap(id, prim, b, D); }
-            Instance I = getInst(id); Material M = getMat(instMaterial(I, getMesh(I.mesh), prim));
-            // A non-diffuse light sample can only see straight through an alpha closure.
-            // Avoid loading the surface and interpreting solid glass for those paths.
-            uint transparent = MAT_HAS_ALPHA | (share > 0.0 ? MAT_REFRACTS : 0u);
-            if ((M.flags & transparent) == 0u || M.pcSurface == NONE) { rayQueryTerminateEXT(q); return vec3(0); }
-            ids[kept] = id; prims[kept] = prim; hits[kept++] = vec3(b, t);
-        }
-        if (!more && rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) return vec3(0);
-        for (uint i = 0u; i < kept; i++) {
-            uint id = ids[i], prim = prims[i]; vec2 b = hits[i].xy; float t = hits[i].z;
-            Instance I = getInst(id); Material M = getMat(instMaterial(I, getMesh(I.mesh), prim));
-            ShadeData s = loadSurface(id, prim, b, D, t, width0 + spread * t, F.shutterTime); s.pathFlags = PF_SHADOW;
-            Bsdf f; bsdfInit(f, s.Ng, true); f.Ns = s.N; f.flags |= BFL_THIN_TRANSPARENT;
-            // For non-refractive materials the alpha program already computes the filter.
-            uint program = (M.flags & MAT_REFRACTS) == 0u && M.pcAlpha != NONE ? M.pcAlpha : M.pcSurface;
-            vmSurface(program, s, f); A *= saturate3(f.transparent); V *= saturate3(f.transparent + f.transmitted);
-            // With zero straight-through share only ordinary transparency contributes.
-            if (maxc(V) < 1e-4 || (share == 0.0 && maxc(A) == 0.0)) return vec3(0);
-        }
-    }
-    return mix(A, V, share);
-}
-#endif
 void main() { // p[0] shadow requests, p[3] counters
     if (QUEUE_INDEX >= U32(pc.p[3] + 4ul * CNT_SHADOW).v) return; ShadowReq r = ShadowBuf(pc.p[0] + SZ_SHADOW * QUEUE_INDEX).r; slotSample(r.pixel); // the sample of this path: strands and node rays draw with it
     if (pc.u[1] != 0u && ((r.cat & 16u) != 0u) != (pc.u[1] == 1u)) return; // with media a pixel can have two requests: film additions are not atomic, so each kind gets its own dispatch

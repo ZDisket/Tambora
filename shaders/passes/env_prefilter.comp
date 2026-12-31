@@ -2,13 +2,13 @@
 // GGX-prefiltered environment for tier 0 reflections: level k holds roughness k/(LEVELS-1). Filtered importance sampling (Krivanek & Colbert 2008).
 #include "lib/lights.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
-void main() { // p[0] out ; u[0] mip levels of the source
+void main() { // p[0] out ; u[0] mip levels of the source ; u[1] its slot
     uvec3 g = gl_GlobalInvocationID; vec3 N = equirectToDir((vec2(g.xy) + 0.5) / vec2(ENV_PRE_W, ENV_PRE_H)), t, b; basis(N, t, b); float rough = float(g.z) / float(ENV_PRE_LEVELS - 1u), a = max(rough * rough, 1e-4); vec3 sum = vec3(0); float w = 0.0;
     float texel = 4.0 * PI / (float(F.envW) * float(F.envH)); uint n = g.z == 0u ? 1u : 256u;
     for (uint i = 0u; i < n; i++) {
         vec2 u = vec2((float(i) + 0.5) / float(n), float(bitfieldReverse(i)) * 2.3283064365386963e-10); if (n == 1u) u = vec2(0); float c2 = (1.0 - u.x) / (1.0 + (a * a - 1.0) * u.x), c = sqrt(c2), s = sqrt(max(0.0, 1.0 - c2)), ph = TWO_PI * u.y;
         vec3 h = t * (s * cos(ph)) + b * (s * sin(ph)) + N * c, l = 2.0 * c * h - N; float nl = dot(N, l); if (nl <= 0.0) continue; float d = a * a / (PI * sqr(c2 * (a * a - 1.0) + 1.0)), pdf = d * 0.25, lod = n == 1u ? log2(float(F.envW) / float(ENV_PRE_W)) : max(0.0, 0.5 * log2(1.0 / (float(n) * pdf * texel)) + 1.0);
-        vec3 e = textureLod(sampler2D(uTex[F.envTex], uSmp[0]), dirToEquirect(l), min(lod, float(pc.u[0]) - 1.0)).rgb; sum += e * nl; w += nl;
+        vec3 e = textureLod(sampler2D(uTex[pc.u[1]], uSmp[0]), dirToEquirect(l), min(lod, float(pc.u[0]) - 1.0)).rgb; sum += e * nl; w += nl;
     }
     RwV4(pc.p[0] + 16ul * (uint64_t(g.z * ENV_PRE_H + g.y) * ENV_PRE_W + g.x)).v = vec4(sum / max(w, 1e-6), 1);
 }
