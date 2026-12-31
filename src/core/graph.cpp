@@ -101,13 +101,14 @@ void Graph::execute() {
     auto passes = std::move(passes_); passes_.clear(); const bool keep = keepNext_; keepNext_ = false;
     if (passes.empty()) return;
     const double most = longest(); const size_t n = passes.size(); const bool ts = timing && n * 2 <= kMaxQueries; const auto [entry, fresh] = took_.try_emplace(n, guess_ * n); double& last = entry->second;
-    const size_t parts = std::max<size_t>(last > most ? std::min(n, size_t(2 * last / most)) : 1, fresh && n >= 8 ? 8 : 1); const bool cut = parts > 1; // never seen: the guess can be wrong by ten times (a meadow in Raster: 532 ms in one piece, on an RTX 5090)
+    const bool step = std::getenv("TAMBORA_STEP"); const size_t parts = step ? n : std::max<size_t>(last > most ? std::min(n, size_t(2 * last / most)) : 1, fresh && n >= 8 ? 8 : 1); const bool cut = parts > 1 || step; // never seen: the guess can be wrong by ten times (a meadow in Raster: 532 ms in one piece, on an RTX 5090)
     using clk = std::chrono::steady_clock; auto ms = [](clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }; double took = 0;
     if (!keep || cut) {
         if (keep) kept_.clear(); const VkCommandBuffer c = g_.oneShot(); // a long frame is recorded every time: that costs little beside it, and what stays is one piece
         for (size_t first = 0, end, p = 1; first < n; first = end) {
             while (p < parts && n * p / parts <= first) p++;
             end = p < parts ? n * p / parts : n; while (end < n && passes[end].join) end++;
+            if (step) for (size_t i = first; i < end; i++) logf("step %zu of %zu: %s", i + 1, n, passes[i].name.c_str());
             const auto t0 = clk::now(); g_.record(c, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, [&](VkCommandBuffer) { record(c, passes, ts, first, end); }); const auto t1 = clk::now(); run(&c, 1, passes, ts, 1, first, end); recordMs += ms(t0, t1); took += ms(t1, clk::now());
         }
     } else {
