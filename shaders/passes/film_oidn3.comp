@@ -1,7 +1,7 @@
 #version 460
 // Animations with Open Image Denoise 3 (Renderer::steady, src/render/gather.cpp): the picture of a few samples per pixel and what it shows, in the layout of rt_oidn.comp, and the clean picture back.
 // u[0] 0: guides, between the two steps of film_gather.comp, while its records still say where each surface was a frame ago ; 1: the noisy picture ; 2: the result, as the image that Renderer::denoise reads
-// u[2] guides: the network wants the number of samples of each pixel, in the blue of the reflection colour ; noisy picture: the number goes beside it (recording for training)
+// u[2] guides: the network wants the number of samples of each pixel, in the blue of the reflection colour ; noisy picture: the number goes beside it (recording for training), otherwise how far Ignis may go, 0..1, which the guides' step has left there
 // p[0] records of this frame (film_gather.comp:GatherPx), p[1] the denoiser's input, p[2] its output, p[3] the picture (vec4), u[1] samples ; u[3] result: p[4] says how much brighter or darker each pixel gets (film_sharp.comp)
 #include "lib/common.glsl"
 #include "lib/camera.glsl"
@@ -23,12 +23,14 @@ vec3 tint(uvec2 px, uint i, float k) {
 }
 // How much a pixel mixes: its samples met different surfaces (leaves, or glass that lets one sample through and mirrors the next), and the mean of their normals is short
 float mixed(uint j) { const float n = length(slot(j, FS_NORMAL).rgb) / float(max(pixelSamples(j, pc.u[1]), 1u)); return n > 0.0 ? smoothstep(0.02, 0.1, 1.0 - n) : 0.0; }
+// How much of the surroundings mixes: near 1 in hair and leaves, a quarter at the rim of a thing. What the guides say is noise there, and Ignis (ignis_output.comp) would draw streaks along rows and columns into hair
+float tangle(ivec2 p) { float s = 0.0, n = 0.0; for (int y = -4; y <= 4; y += 2) for (int x = -4; x <= 4; x += 2) { const ivec2 o = p + ivec2(x, y); if (all(greaterThanEqual(o, ivec2(0))) && all(lessThan(o, ivec2(F.width, F.height)))) { s += mixed(uint(o.y) * F.width + uint(o.x)); n++; } } return s / n; }
 float kept(uint64_t at) { return unpackHalf2x16(Half4Ref(at).v.y).y; }
 void main() {
     const uvec2 px = gl_GlobalInvocationID.xy; if (px.x >= F.width || px.y >= F.height) return; const uint i = px.y * F.width + px.x; const uint64_t n = uint64_t(F.width) * F.height, at = pc.p[1] + 8ul * uint64_t(i);
     const uint samples = pixelSamples(i, pc.u[1]); const float k = 1.0 / float(samples);
     const uint64_t n8 = 8ul * n; if (pc.u[0] == 2u) { const vec3 t = vec3(kept(at + n8), kept(at + 2ul * n8), kept(at + 4ul * n8)); const uvec2 q = Half4Ref(pc.p[2] + 8ul * uint64_t(i)).v; RwV4(pc.p[3] + 16ul * uint64_t(i)).v = vec4(unpackHalf2x16(q.x), unpackHalf2x16(q.y).x, 1.0) * vec4(t * (pc.u[3] != 0u ? exp(unpackHalf2x16(U32(pc.p[4] + 4ul * uint64_t(i)).v).x) : 1.0), 1); return; }
-    if (pc.u[0] == 1u) { vec3 C = slot(i, FS_COMBINED).rgb * k / vec3(kept(at + n8), kept(at + 2ul * n8), kept(at + 4ul * n8)); if (!finite3(C)) C = vec3(0); half4(at, vec4(max(C, vec3(0)), pc.u[2] != 0u ? float(samples) : 1.0)); return; }
+    if (pc.u[0] == 1u) { vec3 C = slot(i, FS_COMBINED).rgb * k / vec3(kept(at + n8), kept(at + 2ul * n8), kept(at + 4ul * n8)); if (!finite3(C)) C = vec3(0); half4(at, vec4(max(C, vec3(0)), pc.u[2] != 0u ? float(samples) : kept(at))); return; }
     const uint64_t rec = pc.p[0] + 64ul * uint64_t(i); const vec4 was = V4(rec).v, place = V4(rec + 16ul).v, facing = V4(rec + 32ul).v; const bool sky = facing.w <= 0.0;
     vec3 A = sky ? vec3(0) : clamp(slot(i, FS_ALBEDO).rgb * k, vec3(0), vec3(1)), N = slot(i, FS_NORMAL).rgb * k; if (!finite3(A)) A = vec3(0); if (!finite3(N) || dot(N, N) < 1e-6) N = facing.xyz; N = sky ? vec3(0) : normalize(N);
     const float rough = sky || F.shineSlot == NONE ? 1.0 : clamp(slot(i, F.shineSlot).a * k, 0.0, 1.0);
@@ -38,5 +40,6 @@ void main() {
     float blur = 0.0; if (!sky && F.cam.lensRadius > 0.0) blur = F.cam.lensRadius * abs(facing.w - F.cam.focusDist) / (F.cam.focusDist * (F.cam.type == CAM_ORTHO ? 1.0 : facing.w)) * float(F.width) / abs(F.cam.frustum.y - F.cam.frustum.x); if ((F.flags & FR_MOTION) != 0u) blur = max(blur, 0.25 * length(mv.xy)); // pixels
     float most = 0.0; for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) { const ivec2 o = ivec2(px) + ivec2(x, y); if (all(greaterThanEqual(o, ivec2(0))) && all(lessThan(o, ivec2(F.width, F.height)))) most = max(most, mixed(uint(o.y) * F.width + uint(o.x))); }
     const vec3 t = sky || was.w > 1.5 ? vec3(1) : mix(tint(px, i, k), vec3(1), max(smoothstep(0.3, 1.0, blur), most));
+    half4(at, vec4(0, 0, 0, was.w > 1.1 && was.w < 1.5 ? 0.0 : 1.0 - smoothstep(0.35, 0.7, tangle(ivec2(px))))); // behind a clear pane the guides are those of the pane
     half4(at + 8ul * n, vec4(A, t.x)); half4(at + 16ul * n, vec4((sky ? vec3(0) : vec3(0.04)) + vec3(0, 0, pc.u[2] == 0u ? 0.0 : samples >= 32u ? 0.5 : samples >= 16u ? 0.25 : 0.0), t.y)); half4(at + 24ul * n, vec4(N, rough)); half4(at + 32ul * n, vec4(mv, t.z)); RwF32(pc.p[1] + 40ul * n + 4ul * uint64_t(i)).v = sky ? 0.0 : facing.w; // 0: endless
 }

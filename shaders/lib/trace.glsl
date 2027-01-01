@@ -17,7 +17,10 @@ void fibreRemap(uint inst, inout uint prim, inout vec2 b, vec3 D) { if ((F.flags
 bool fibreBox(uint inst, uint prim, vec3 O, vec3 D, float tmin, float tmax, out float t, out vec2 b) { Instance I = getInst(inst); return pointHit(I, getMesh(I.mesh), prim, O, D, tmin, tmax, F.shutterTime, 0.0, t, b); }
 bool raySane(vec3 O, vec3 D, float tmin, float tmax) { return finite3(O) && finite3(D) && finite1(tmin) && tmax > tmin && dot(D, D) > 0.5; }
 
-// TRACE_MAIN_SURFACE (defined before the include): the surface that a pixel mainly shows, looking past everything that lets half of the light or more through ; xi does not matter
+// TRACE_MAIN_SURFACE (defined before the include): the surface that a pixel mainly shows, looking past everything that lets half of the light or more through (tracePane: the nearest of these that still shows, a pane) ; xi does not matter
+#ifdef TRACE_MAIN_SURFACE
+float tracePane = 3.4028235e38;
+#endif
 // xi < 0: keep every partly transparent surface but strands, whoever shades the hit decides between it and what lies behind (alphaKept in alpha_resolve.glsl)
 Hit traceClosest(vec3 O, vec3 D, float tmin, float tmax, uint mask, float width0, float spread, uint pathFlags, float xi) {
     Hit h; h.t = tmax; h.inst = NONE; h.prim = 0u; h.bary = vec2(0); if (!raySane(O, D, tmin, tmax)) return h;
@@ -36,6 +39,7 @@ Hit traceClosest(vec3 O, vec3 D, float tmin, float tmax, uint mask, float width0
         bool kept = xi < 0.0 && (getMesh(getInst(id).mesh).flags & MESH_CURVES) == 0u; if (kept && a >= 0.9999) continue;
 #ifdef TRACE_MAIN_SURFACE
         const bool hit = a < 0.5; // no chance: what makes up most of the pixel. One number for all rays would let every triangle of a pane decide differently
+        if (!hit && a < 0.99) tracePane = min(tracePane, t);
 #else
         const bool hit = kept || maxc(tr) - minc(tr) > 0.02 || a <= 0.0 || u01(hash2(floatBitsToUint(xi), id * 7919u + prim)) >= a;
 #endif

@@ -110,11 +110,11 @@ def behind_pane(g, F):
         got = {}
         for f in range(6, 11):
             u, v = (((x + .5 - W / 2) * px + (f - 5) * step) / w + .5) * nx, (-(y + .5 - H / 2) * px / h + .5) * ny; i, j = np.floor(u), np.floor(v); a, b = u - i, v - j; d = np.minimum.reduce([a, 1 - a, b, 1 - b, abs(a - b) / 1.4])
-            tri = np.where((d > .05) & (i >= 0) & (i < nx) & (j >= 0) & (j < ny), 2 * (i + j * nx) + (b > a), -1); bare, seen = (F.exr(OUT / f'{n}_{kind}' / f'frame_{f:04d}.exr')['Combined'][..., 1] for n in ('bare', 'pane'))
+            tri = np.where((d > .05) & (i >= 0) & (i < nx) & (j >= 0) & (j < ny), 2 * (i + j * nx) + (b > a), -1); bare, seen = (F.exr(OUT / n / f'frame_{f:04d}.exr')['Combined'][..., 1] for n in ('bare_gather', f'pane_{kind}'))  # the same bare picture for both: in Fast Animation Ignis makes its own one crisper, which is no fault of the pane
             for t in np.unique(tri[tri >= 0]):
                 m = tri == t; hi, lo = m & (bare > .65), m & (bare < .35)
                 if hi.sum() > 150 and lo.sum() > 150: got.setdefault(t, []).append((seen[hi].mean() - seen[lo].mean()) / (bare[hi].mean() - bare[lo].mean()))
-        c = np.array([np.mean(q) for q in got.values()]); g.check(f'behind a clear pane ({kind}): as crisp behind every triangle', len(c) > 25 and c.min() > .97 * np.median(c) and np.median(c) > .85, f'contrast against no pane: least {c.min():.3f}, median {np.median(c):.3f}, {len(c)} triangles' if len(c) else 'no triangles')
+        c = np.array([np.mean(q) for q in got.values()]); g.check(f'behind a clear pane ({kind}): as crisp behind every triangle', len(c) > 25 and c.min() > .97 * np.median(c) and np.median(c) > dict(steady=.97, gather=.85)[kind], f'contrast against no pane: least {c.min():.3f}, median {np.median(c):.3f}, {len(c)} triangles' if len(c) else 'no triangles')
 
 
 def main():

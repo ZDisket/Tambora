@@ -16,7 +16,7 @@
 #include "lib/surface.glsl"
 #include "lib/adaptive.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
-struct GatherPx { vec4 light; vec4 place; vec4 facing; vec4 now; }; // light: gathered light / colour, a: frames held (between the two steps: where the surface was a frame ago, a: 0 unknown, 1 known, 2 seen through glass) ; place: where the surface is, w: its instance ; facing: its normal, w: depth, 0 nothing ; now: this frame's light / colour, a: its luminance
+struct GatherPx { vec4 light; vec4 place; vec4 facing; vec4 now; }; // light: gathered light / colour, a: frames held (between the two steps: where the surface was a frame ago, a: 0 unknown, 1 known, 1.25 and behind a clear pane, 2 seen through glass) ; place: where the surface is, w: its instance ; facing: its normal, w: depth, 0 nothing ; now: this frame's light / colour, a: its luminance
 layout(buffer_reference, scalar, buffer_reference_align = 16) buffer GatherRef { GatherPx g; };
 layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer PoseRef { uint64_t at; };
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer WasRef { Affine m; };
@@ -45,7 +45,7 @@ void main() {
                 if (z > 0.0) { r.place = vec4(P, uintBitsToFloat(h.inst)); r.facing = vec4(N, z); bool moved = m.reshaped > pc.u[3], known = !moved; if (moved && pc.p[3] != 0ul) { uint64_t was = PoseRef(pc.p[3] + 8ul * uint64_t(I.mesh)).at; if (was != 0ul) { Po = (1.0 - h.bary.x - h.bary.y) * V3(was + 12ul * ix.x).v + h.bary.x * V3(was + 12ul * ix.y).v + h.bary.y * V3(was + 12ul * ix.z).v; known = true; } } // a mesh in a new pose
                     bool through = (getMat(instMaterial(I, m, h.prim)).flags & MAT_REFRACTS) != 0u; Affine before = I.toWorldPrev;
                     if (pc.p[5] != 0ul) { before = WasRef(pc.p[5] + 48ul * uint64_t(h.inst)).m; if (dot(before.r0.xyz, before.r0.xyz) + dot(before.r1.xyz, before.r1.xyz) == 0.0) known = false; } // was not there, or under another number
-                    r.light = vec4(xfPoint(before, Po), !known ? 0.0 : through ? 2.0 : 1.0); }
+                    r.light = vec4(xfPoint(before, Po), !known ? 0.0 : through ? 2.0 : tracePane < h.t ? 1.25 : 1.0); }
             }
         }
         vec3 x = (V4(at).v.rgb - (clean ? vec3(0) : shine(i, r.facing.w > 0.0 && stands(floatBitsToUint(r.place.w))))) / n / t; if (!finite3(x)) x = vec3(0); r.now = vec4(x, lum(x));

@@ -1,4 +1,4 @@
-"""Ignis, the detailer of saved animations (src/render/ignis.cpp) against the numbers of its author: a short recording with movement and a cut, with and without the state of Open Image Denoise 3. And: odd sizes, a lamp in a dark room.
+"""Ignis, the detailer of saved animations (src/render/ignis.cpp) against the numbers of its author: a short recording with movement and a cut, with and without the state of Open Image Denoise 3. And: odd sizes, a lamp in a dark room, and places where it must keep out (hair: film_oidn3.comp says so in the fourth channel of the picture).
 The model lies beside the repository (tools/ignis: weights of tools/denoiser/ignis.py and the author's example)."""
 import sys, pathlib, os; sys.path.insert(0, str(pathlib.Path(__file__).parent / 'lib'))
 from harness import *
@@ -11,7 +11,7 @@ def detail(e, w, h, restart, data, base=None, kept=None, exposure=0., detailer=W
     B.call('tbTestFilmDenoiser', e.h, detailer, w, h, int(restart), data, ptr(base), ptr(kept), C.c_float(exposure), ptr(out), C.byref(ms)); return out[..., :3].astype(np.float32)
 shown = lambda v: (lambda q: (q / (1 + q)) ** (1 / 2.2) * 255)(np.clip(v, 0, None))
 def main():
-    g = Gate('ignis', 5)
+    g = Gate('ignis', 6)
     def same():
         I, R = (dict(np.load(D / 'example' / f'{n}.npz')) for n in ('example', 'expected'))
         with gpu_lock(), Engine() as e:
@@ -31,6 +31,9 @@ def main():
                 assert np.isfinite(o).all(); worst.append(float(np.abs(shown(o) - shown(np.broadcast_to(ramp, o.shape))).max()))
             g.check('a soft ramp stays one at any size, to the rims', max(worst) < 20, [round(v, 1) for v in worst])
             g.check('no validation errors', e.info().validationErrors == 0)
+    def out(): # the left half says that the samples of its pixels mix
+        I = dict(np.load(D / 'example' / 'example.npz')); x, z, s = I['x'][0], I['z'][0].reshape(I['x'].shape[1:3]), I['spp'][0]; h, w = z.shape; base = np.concatenate([I['base'][0].astype(np.float16), np.ones((h, w, 1), np.float16)], -1); data = bytearray(pack(x, z, s)); pic = np.frombuffer(data, np.float16, h * w * 4).reshape(h, w, 4); pic[:, :w // 2, 3] = 0
+        with gpu_lock(), Engine() as e: o = detail(e, w, h, True, bytes(data), base, None, float(np.ravel(I['e'][0])[0])); d = np.abs(shown(o) - shown(base[..., :3].astype(np.float32))).mean(-1); left, right = d[:, :w // 2].max(), d[:, w // 2:].mean(); g.check('it keeps out where it is told to, and only there', left < .5 and right > .5, f'changes {left:.3f} at most, {right:.3f} elsewhere, of 255')
     def dark(): # a white lamp in a dark room
         with gpu_lock(), Engine() as e:
             rng = np.random.default_rng(6); w, h = 320, 192; Y, X = np.mgrid[0:h, 0:w]; r = np.hypot(X - 160, Y - 96)[..., None]; clean = np.where(r < 20, np.float32((9, 10, 13)), np.float32((.002, .0013, .001)) + np.exp(-r / 12) * np.float32((4, 2.4, 2)))
@@ -38,5 +41,5 @@ def main():
             for i in range(6): x[..., :3] = clean * rng.gamma(6, 1 / 6, (h, w, 1)) * rng.gamma(20, 1 / 20, (h, w, 3)); o = detail(e, w, h, i == 0, pack(x, np.full((h, w), 5, np.float32), np.full((h, w), 8)))
             near = r[..., 0] < 45; hue = lambda v: v[near] / v[near].sum(-1, keepdims=True); off = np.abs(hue(np.maximum(o, 0) + 1e-6) - hue(clean)).max(-1); far = r[..., 0] > 90; room = float(o[far].mean() / clean[far].mean())
             g.check('a lamp in a dark room keeps its colour, the room its brightness', np.quantile(off, .95) < .06 and .7 < room < 1.45, f'colour off by {np.mean(off):.3f}, 95 % {np.quantile(off, .95):.3f}, room {room:.3f}')
-    g.run('same', same); g.run('sizes', sizes); g.run('dark', dark); return g.finish()
+    g.run('same', same); g.run('sizes', sizes); g.run('out', out); g.run('dark', dark); return g.finish()
 if __name__ == '__main__': sys.exit(not main())
