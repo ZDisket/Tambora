@@ -2,14 +2,18 @@
 #ifndef TB_VM_RAYS_GLSL
 #define TB_VM_RAYS_GLSL
 uint gNodeSeed = 0u; // set per path vertex
-bool nodeRay(vec3 O, vec3 D, float tmin, float tmax, bool local, uint self, out Hit h) {
-    h.t = tmax; h.inst = NONE; h.prim = 0u; h.bary = vec2(0); if (!raySane(O, D, tmin, tmax)) return false; rayQueryEXT q; rayQueryInitializeEXT(q, accelerationStructureEXT(F.tlas), gl_RayFlagsNoOpaqueEXT | gl_RayFlagsCullBackFacingTrianglesEXT, 127u, O, tmin, D, tmax); uint n = 0u;
+bool nprNodeRay(vec3 O, vec3 D, float tmin, float tmax, bool local, uint self, uint mask, out Hit h) {
+    h.t = tmax; h.inst = NONE; h.prim = 0u; h.bary = vec2(0); if (!raySane(O, D, tmin, tmax)) return false; rayQueryEXT q; rayQueryInitializeEXT(q, accelerationStructureEXT(F.tlas), gl_RayFlagsNoOpaqueEXT | (mask == RAY_SSS ? 0u : gl_RayFlagsCullBackFacingTrianglesEXT), mask, O, tmin, D, tmax); uint n = 0u;
     while (rayQueryProceedEXT(q)) { if (++n > MAX_BOXES) break; uint id = rayQueryGetIntersectionInstanceIdEXT(q, false); if (id >= F.instanceCount || (local && id != self)) continue; if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT) { rayQueryConfirmIntersectionEXT(q); continue; }
         float t; vec2 b; if (fibreBox(id, rayQueryGetIntersectionPrimitiveIndexEXT(q, false), O, D, tmin, rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT ? rayQueryGetIntersectionTEXT(q, true) : tmax, t, b)) rayQueryGenerateIntersectionEXT(q, t); }
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false; h.t = rayQueryGetIntersectionTEXT(q, true); h.inst = rayQueryGetIntersectionInstanceIdEXT(q, true); h.prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, true); if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT) { h.bary = rayQueryGetIntersectionBarycentricsEXT(q, true); fibreRemap(h.inst, h.prim, h.bary, D); } else { float t; fibreBox(h.inst, h.prim, O, D, -1e30, 1e30, t, h.bary); } return true;
 }
 // Bevel after Cycles (kernel/svm/bevel.h, Apache-2.0, Blender Foundation): surrounding normals weighted with a cubic falloff, disk samples projected along
 // three axes (King et al. 2013). Radius / bevel radius that solves 10x^2 - 20x^3 + 15x^4 - 4x^5 = xi.
+bool nodeRay(vec3 O, vec3 D, float tmin, float tmax, bool local, uint self, out Hit h) {
+    return nprNodeRay(O,D,tmin,tmax,local,self,127u,h);
+}
+#include "lib/npr.glsl"
 float bevelRadius(float xi) {
     float x = 0.25;
     for (int i = 0; i < 10; i++) { float x2 = x * x, n = 1.0 - x, f = x2 * (10.0 - 20.0 * x + 15.0 * x2 - 4.0 * x2 * x) - xi, d = 20.0 * x * n * n * n; if (abs(f) < 1e-6 || d == 0.0) break; x = clamp(x - f / d, 0.0, 1.0); }

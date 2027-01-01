@@ -57,7 +57,18 @@ def preprocess(path, stage, flags):
     return r.stdout
 
 
+def shader_flags(path, flags):
+    # The Debian/Ubuntu shaderc 2026.1 optimizer crashes on the large ray
+    # query VM in these four translation units. The Vulkan driver still
+    # optimizes them at pipeline creation. Keep the flags in the cache key.
+    if (os.path.basename(path) in {'pt_shade.comp', 'rt_gbuf.comp', 'rt_hit.comp', 'rt_shade.comp'}
+            and re.search(r'^shaderc 2026\.1(?:\D|$)', tool_version('glslc'), re.M)):
+        return tuple(flags) + ('-O0',)
+    return tuple(flags)
+
+
 def variant_key(kind, path, stage, flags, text):
+    flags = shader_flags(path, flags)
     h = hashlib.blake2b(digest_size=16)
     for part in (kind, tool_version("glslc"), " ".join(debug_flags(path, flags)), stage, "\0".join(flags), os.path.basename(path), text):
         h.update(part.encode("utf-8", "surrogateescape"))
@@ -77,7 +88,7 @@ def _compile_one(path, stage, flags, cache_dir):
             return list(struct.unpack(f"<{len(data)//4}I", data))
     with tempfile.TemporaryDirectory() as td:
         out = os.path.join(td, "o.spv")
-        r = subprocess.run([tool("glslc"), TARGET, "-O", *debug_flags(path, flags), f"-fshader-stage={stage}", *flags, path, "-o", out],
+        r = subprocess.run([tool("glslc"), TARGET, "-O", *debug_flags(path, flags), f"-fshader-stage={stage}", *shader_flags(path, flags), path, "-o", out],
                            capture_output=True, text=True)
         if r.returncode:
             raise SystemExit(f"spvbuild: compiling {path} ({stage} {' '.join(flags)}) failed:\n{r.stderr}")

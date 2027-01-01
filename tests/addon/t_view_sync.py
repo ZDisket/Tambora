@@ -162,6 +162,54 @@ def resolution():
     check('real-time history keeps full resolution', all(pace.scale(True, t) == 1 for t in (1, 2)))
 
 
+def animated_inputs():
+    from types import SimpleNamespace
+    from tambora.export.geometry import viewport_key
+    reset()
+
+    def update(block):
+        event = SimpleNamespace(id=block, is_updated_transform=False, is_updated_geometry=True, is_updated_shading=False)
+        return Exporter.changes(SimpleNamespace(mode='VIEWPORT', updates=[event]))
+
+    geo = bpy.data.node_groups.new('Modifier', 'GeometryNodeTree')
+    shader = bpy.data.node_groups.new('Shader', 'ShaderNodeTree')
+    changed = update(geo)
+    check('a modifier still triggers a walk without invalidating all shaders',
+          uid(geo) in changed and 'walk' in changed and 'groups' not in changed)
+    check('a shader group still invalidates materials', 'groups' in update(shader))
+
+    me = bpy.data.meshes.new('Animated')
+    me.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [], [(0, 1, 2), (0, 2, 3)])
+    me.materials.append(bpy.data.materials.new('A'))
+    me.materials.append(bpy.data.materials.new('B'))
+    me.attributes.new('mask', 'FLOAT', 'POINT')
+    uv = me.uv_layers.new(name='uv').uv
+    uv[0].vector, uv[1].vector = (0, 1), (1, 0)
+
+    def key():
+        me.update()
+        return viewport_key(me, {'mask': True}, False)
+
+    first = key()
+    uv[0].vector, uv[1].vector = (1, 0), (0, 1)
+    check('permuting UVs changes the key even with equal sums and sums of squares', first != key())
+    uv[0].vector, uv[1].vector = (0, 1), (1, 0)
+    check('restoring the UVs restores the key', first is not None and first == key())
+    keys = [first]
+    me.vertices[0].co.x += .025
+    keys.append(key())
+    me.attributes['mask'].data[0].value = .125
+    keys.append(key())
+    me.polygons[1].material_index = 1
+    keys.append(key())
+    for normal in [(.1, 0, .995), (0, .1, .995)]:
+        me.normals_split_custom_set([normal] * 6)
+        keys.append(key())
+    me.flip_normals()
+    keys.append(key())
+    check('position, attributes, material index, custom normals and winding invalidate a mesh', len(set(keys)) == len(keys))
+
+
 tambora.register()
-try: run(viewport_sync, edits, resolution)
+try: run(viewport_sync, edits, resolution, animated_inputs)
 finally: tambora.unregister()

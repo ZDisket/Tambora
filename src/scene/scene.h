@@ -103,6 +103,7 @@ struct Scene {
     tbWorldDesc world{};
     Image envImg; uint32_t envSlot = ~0u, envW = 0, envH = 0; float envAvg[3] = {0, 0, 0}, envPick = 0; gpu::vec4 envSH[9] = {}; RawVec<gpu::AliasEntry> envAlias; std::vector<gpu::vec4> envPx; bool envConst = true;
     struct Emitter { uint32_t first = 0, count = 0; double power = 0; gpu::Light proxy{}; }; // one per emissive object: triangles [first, first + count) of emTris
+    bool incrementalEmitters = false; // interactive views only, set before commit
     bool wantEmitters = false, haveEmitters_ = false; // only the raster tier reads the next line: reading it back took 70 ms with 1.8 million triangles
     std::vector<Emitter> emitters; RawVec<gpu::EmTri> emTris; RawVec<float> emPos, emCdf; // emPos: 9 floats per triangle ; emCdf: running power inside its emitter
     std::vector<float> envRowCdf, envColCdf; // environment as a 2D distribution, for the per-frame directions of tier 0
@@ -177,6 +178,13 @@ private:
     void groupEmitters(const RawVec<gpu::EmTri>& tris);
     // What bEmTri and bAlias were made from. The same again, also in the next scene: they stay, and only the emission is evaluated (on the GPU)
     std::vector<std::array<uint32_t, 3>> emList_; RawVec<float> emPower_; std::vector<double> aliasKey_;
+    // Host metadata only. The persistent positions and triangle records already
+    // belong to the renderer. Each range can be recomputed independently.
+    struct EmStamp { uint64_t revision; gpu::Instance instance; };
+    std::vector<EmStamp> emStamps_;
+    std::vector<uint32_t> emMaterials_;
+    gpu::Camera emCamera_{};
+    uint64_t emPaint_ = 0;
     struct EmittersBefore { RawVec<gpu::EmTri> tris; RawVec<float> pos, cdf; std::vector<Emitter> emitters; } emBefore_; // the raster tier's emitters of the scene before: kept when the GPU gives the same triangles again
     void bakeWorld(const Buffer& luts);
     Buffer replace(Buffer& old, const void* data, size_t bytes, const char* name, VkBufferUsageFlags extra = 0);

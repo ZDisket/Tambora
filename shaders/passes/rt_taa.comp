@@ -8,6 +8,34 @@ vec4 comp(vec4 c) { return vec4(c.rgb / (1.0 + maxc(c.rgb)), c.a); } vec4 expand
 vec4 ycc(vec4 c) { return vec4(nrdToYCoCg(c.rgb), c.a); }
 void main() {
     uvec2 px = gl_GlobalInvocationID.xy; if (px.x >= F.width || px.y >= F.height) return; ivec2 c = ivec2(px); uint i = px.y * F.width + px.x; vec4 C = comp(max(at(RT.color, c), vec4(0))), O = C;
+    if (pc.u[4]!=0u) {
+        vec3 hdr=clamp(at(RT.color,c).rgb*F.exposure,vec3(0),vec3(65504));
+        float depth=abs(imageLoad(uImg[RT.imgZ],c).x);
+        vec2 mv=imageLoad(uImg[RT.imgMv],c).xy;
+        if (pc.u[4]==2u) {
+            // RR consumes the noisy composite. The two idle NRD outputs and
+            // the now dead diffuse input hold albedos and the packed normal.
+            const bool sky = !(depth > 0.0 && depth < 0.5 * FAR_Z);
+            GBuf g = GBUF(i);
+            vec3 d = sky ? vec3(.5) : clamp(unpackE5(g.dAlb),vec3(0),vec3(1));
+            vec3 s = sky ? vec3(0) : clamp(unpackE5(g.sAlb),vec3(0),vec3(1));
+            vec4 nr = sky ? vec4(0,0,1,1) : nrdUnpackNormalRoughness(imageLoad(uImg[RT.imgNr],c));
+            float dist = imageLoad(uImg[RT.imgSpec],c).w;
+            imageStore(uImg[RT.imgODiff],c,vec4(d,1));
+            imageStore(uImg[RT.imgOSpec],c,vec4(s,1));
+            imageStore(uImg[RT.imgDiff],c,nr);
+            imageStore(uImg[pc.u[3]],c,vec4(sky || !(dist>0.) ? 65504. : min(dist,65504.)));
+            // Match the unjittered, reverse-Z projection in proj4.
+            float n = F.cam.nearClip, f = F.cam.farClip;
+            float z = (f-depth)/max(f-n,1e-7);
+            if (F.cam.type != CAM_ORTHO) z *= n/max(depth,1e-7);
+            imageStore(uImg[pc.u[1]],c,vec4(sky ? 0. : clamp(z,0.,1.)));
+        } else imageStore(uImg[pc.u[1]],c,vec4(depth>0.0 && depth<FAR_Z ? 0.01/(0.01+depth) : 0.0));
+        imageStore(uImg[pc.u[0]],c,vec4(finite3(hdr) ? hdr : vec3(0),1));
+        if (any(isnan(mv)) || any(isinf(mv))) mv=vec2(0);
+        imageStore(uImg[pc.u[2]],c,vec4(clamp(mv,vec2(-2),vec2(2)),0,0));
+        return;
+    }
     if (RT.age > 0u) {
         vec4 m = vec4(0), m2 = vec4(0); float zn = 1e30; ivec2 zc = c;
         for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { ivec2 k = clamp(c + ivec2(x, y), ivec2(0), ivec2(F.width, F.height) - 1); vec4 v = ycc(comp(max(at(RT.color, k), vec4(0)))); m += v; m2 += v * v; float z = abs(imageLoad(uImg[RT.imgZ], k).x); if (z < zn) { zn = z; zc = k; } }

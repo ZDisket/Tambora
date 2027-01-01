@@ -58,7 +58,7 @@ def _parse_ops():
         o = OpInfo(); o.num, o.name, o.dst, o.imm = int(num), name, int(dst), int(imm); o.args = [] if args.strip() == '-' else [int(a) for a in args.split()]
         o.closure = name.startswith('CL_'); o.owords = 10 if name == 'CL_PRINCIPLED' else (len(o.args) + 3) // 4; o.cwords = sum(o.args); o.family = 0; ops[name] = o
     fam = dict(TEX_NOISE='NOISE', TEX_WAVE='NOISE', TEX_VORONOI='VORONOI', TEX_MAGIC='PATTERN', TEX_BRICK='PATTERN', TEX_GABOR='GABOR', TEX_IMAGE='IMAGE', TEX_ENV='IMAGE', HAIRINFO='HAIR', CL_HAIR='HAIR', CL_HAIR_PRINCIPLED='HAIR', TEX_SKY='SKY', TEX_IES='SKY',
-               CL_PRINCIPLED='PRINCIPLED', AO='RAYS', BEVEL='RAYS', RAYCAST='RAYS', NORMALMAP='BUMP', BUMP='BUMP', DISPLACE='BUMP', VOLATTR='VOLUME', CL_VOL_ABSORB='VOLUME', CL_VOL_SCATTER='VOLUME', CL_VOL_PRINCIPLED='VOLUME', CL_VOL_COEFF='VOLUME')
+               CL_PRINCIPLED='PRINCIPLED', AO='RAYS', BEVEL='RAYS', RAYCAST='RAYS', NPR_SHADOW='RAYS', NPR_GI='RAYS', NPR_SSS='RAYS', NORMALMAP='BUMP', BUMP='BUMP', DISPLACE='BUMP', VOLATTR='VOLUME', CL_VOL_ABSORB='VOLUME', CL_VOL_SCATTER='VOLUME', CL_VOL_PRINCIPLED='VOLUME', CL_VOL_COEFF='VOLUME')
     for n in ('HSV', 'SEPCOL', 'COMBCOL', 'VROTATE', 'BLACKBODY'): fam[n] = 'COLOR'
     for n in ('IMATH', 'WAVELENGTH', 'SQUEEZE', 'FALLOFF', 'PARTICLE', 'POINTINFO', 'WIREFRAME', 'RADIALTILE'): fam[n] = 'RARE'
     for n in ('DIFFUSE', 'TRANSLUCENT', 'GLOSSY', 'METALLIC', 'GLASS', 'REFRACT', 'SHEEN', 'TOON', 'SSS'): fam['CL_' + n] = 'CLOSURES'
@@ -66,13 +66,13 @@ def _parse_ops():
     return ops, {name: int(num) for name, num in re.findall(r'const uint BF_(\w+)\s*=\s*(\d+)u;', source)}
 
 OPS, BF = _parse_ops()
-READS_NORMAL = {'GEOM', 'TEXCOORD', 'FRESNEL', 'LAYERWEIGHT', 'TANGENT', 'NORMALMAP', 'BUMP', 'TEX_IMAGE', 'HAIRINFO', 'AO', 'BEVEL', 'DISPLACE', 'RAYCAST'}
+READS_NORMAL = {'GEOM', 'TEXCOORD', 'FRESNEL', 'LAYERWEIGHT', 'TANGENT', 'NORMALMAP', 'BUMP', 'TEX_IMAGE', 'HAIRINFO', 'AO', 'BEVEL', 'DISPLACE', 'RAYCAST', 'NPR_SHADOW', 'NPR_GI', 'NPR_SSS'}
 # Emission made of these alone looks the same from everywhere, up to the filter size of a texture (modes: position, parametric ; generated, object, instancer)
 FIXED_OPS = {'CONST1', 'CONST3', 'JZERO', 'MATH', 'VMATH', 'MIXRGB', 'MIX1', 'CLAMP', 'MAPRANGE', 'RGB2BW', 'HSV', 'GAMMA', 'BRIGHTCON', 'INVERT', 'SEPCOL', 'COMBCOL', 'COMB3', 'RAMP', 'CURVES', 'MAPPING', 'VROTATE', 'BLACKBODY', 'WAVELENGTH', 'SQUEEZE', 'MIX3', 'IMATH', 'MAPRANGE3',
              'ATTR', 'OBJINFO', 'PARTICLE', 'TEX_IMAGE', 'TEX_NOISE', 'TEX_VORONOI', 'TEX_WAVE', 'TEX_MAGIC', 'TEX_CHECKER', 'TEX_BRICK', 'TEX_GRADIENT', 'TEX_WHITENOISE', 'CL_EMISSION', 'CL_TRANSPARENT'}
 FIXED_MODES = {'GEOM': {0, 5}, 'TEXCOORD': {0, 2, 7, 8}}
 def _fixed(b): return all(i.op in FIXED_OPS or i.mode & 63 in FIXED_MODES.get(i.op, ()) for i in b.schedule() if isinstance(i, Ins))
-SPATIAL = {'GEOM', 'ATTR', 'TEXCOORD', 'CAMERA', 'VOLATTR', 'WIREFRAME', 'AO', 'BEVEL', 'RAYCAST', 'HAIRINFO', 'POINTINFO', 'TANGENT', 'NORMALMAP', 'BUMP'}
+SPATIAL = {'GEOM', 'ATTR', 'TEXCOORD', 'CAMERA', 'VOLATTR', 'WIREFRAME', 'AO', 'BEVEL', 'RAYCAST', 'NPR_SHADOW', 'NPR_GI', 'NPR_SSS', 'HAIRINFO', 'POINTINFO', 'TANGENT', 'NORMALMAP', 'BUMP'}
 
 
 def fnv1a(s):
@@ -466,12 +466,24 @@ def needs_inlining(tree, seen=None):
     if tree is None or tree.as_pointer() in seen: return False
     seen.add(tree.as_pointer()); return any(n.bl_idname in INLINE or needs_inlining(getattr(n, 'node_tree', None), seen) for n in tree.nodes)
 
+def _uses_shader_to_rgb(tree, seen=None):
+    if seen is None: seen = set()
+    if tree is None or tree.as_pointer() in seen: return False
+    seen.add(tree.as_pointer())
+    return any(n.bl_idname == 'ShaderNodeShaderToRGB' or
+               (is_group(n) and _uses_shader_to_rgb(n.node_tree, seen))
+               for n in tree.nodes if not n.mute)
+
 def active_output(tree, idname):
     """Same choice as Cycles: the active output whose target is Cycles, then one for all engines, then any usable one."""
     c = [n for n in tree.nodes if n.bl_idname == idname and not n.mute]
     for want in ('CYCLES', 'ALL'):
         m = [n for n in c if getattr(n, 'target', 'ALL') == want]
         if m: return next((n for n in m if n.is_active_output), m[0])
+    # A file authored in Eevee may only have a dedicated Eevee output.
+    if idname == 'ShaderNodeOutputMaterial' and c and _uses_shader_to_rgb(tree):
+        ee = [n for n in c if n.target == 'EEVEE']
+        if ee: return next((n for n in ee if n.is_active_output), ee[0])
     return None
 
 
@@ -836,7 +848,9 @@ def _(n, out):
 @node('ShaderNodeVectorTransform')
 def _(n, out):
     sp = dict(WORLD=0, OBJECT=1, CAMERA=2, LIGHT=0); a, b = n.node.convert_from, n.node.convert_to
-    if 'LIGHT' in (a, b): n.warn('light space is only available in Eevee; world space is used')
+    if 'LIGHT' in (a, b):
+        from .compat import light_transform
+        return light_transform(n)
     a, b = sp[a], sp[b]; return n('Vector') if a == b else n.b.emit('VTRANSFORM', ('POINT', 'VECTOR', 'NORMAL').index(n.node.vector_type) | a << 2 | b << 4, (n('Vector'),))
 @node('ShaderNodeBlackbody')
 def _(n, out): t = n('Temperature'); return fold_blackbody(t[0]) if is_const(t) else n.b.emit('BLACKBODY', 0, (t,))
@@ -885,7 +899,9 @@ def _(n, out):
     k, name, B = n.node.attribute_type, n.node.attribute_name, n.b; pick = lambda v: Ref(v.ins, 3, 1) if out == 'Alpha' else B.gray(Ref(v.ins, 0, 3), True) if out == 'Fac' else Ref(v.ins, 0, 3)
     if not name: return (1.0,) if out == 'Alpha' else None
     if k != 'GEOMETRY' and name.startswith('["') and name.endswith('"]'): name = name[2:-2]  # the exporter strips custom property paths the same way
-    if k == 'LIGHT': n.warn('light attributes are an Eevee feature; 0 is used'); return None
+    if k == 'LIGHT':
+        from .compat import light_attribute
+        return light_attribute(n, out, name)
     if k == 'VIEW_LAYER':
         v = scene_property(n.c.scene, name)
         if v is None: n.warn(f'view layer attribute "{name}" was not found; 0 is used'); return None
@@ -1122,12 +1138,23 @@ def _(n, out): n.warn('only exists for Freestyle lines; the UV map is used'); re
 @node('ShaderNodeScript')
 def _(n, out): n.warn('OSL scripts are not supported; the first connected input is passed through'); return n.c.passthrough(n, socket(n.node.outputs, out))
 @node('ShaderNodeLightEvaluation', 'ShaderNodeShadowRaycast', 'ShaderNodeLightInfo')
-def _(n, out): n.warn('Eevee light nodes are not supported; a neutral value is used'); return {'Factor': (1.0,), 'Mask': (1.0,), 'Color': (1.0,) * 3, 'Direction': (0.0, 0.0, 1.0)}.get(out)
+def _(n, out):
+    from .compat import light_node
+    return light_node(n, out)
 
 @node('ShaderNodeShaderToRGB')
 def _(n, out):
-    """Eevee only. Passes the colours of the closures below through, unlit."""
-    n.warn('Shader to RGB only exists in Eevee; the unlit surface colour is passed through'); acc = []; flat_color(n.c, n.sc, n.node, n.node.inputs[0], (1.0,), acc); B = n.b; c, a = Z3, (0.0,)
+    """Compile native Shader to RGB into Tambora NPR VM math and ray queries."""
+    state = getattr(n.c, 'npr', None)
+    if state is not None:
+        n.p.npr_key = state
+        if state.enabled and n.c.what in ('surface', 'alpha'):
+            from .npr import convert
+            return convert(n, out, state)
+    # Legacy unlit fallback when disabled or compiling a non-surface program.
+    if state is None:
+        n.warn('Shader to RGB has no light snapshot; using the unlit surface colour')
+    acc = []; flat_color(n.c, n.sc, n.node, n.node.inputs[0], (1.0,), acc); B = n.b; c, a = Z3, (0.0,)
     for w, col, al in acc: c = B.vmath('ADD', c, B.vmath('SCALE', col, s=w)); a = B.math('ADD', a, B.math('MULTIPLY', w, al))
     return c if out == 'Color' else a if acc else (1.0,)
 def flat_color(c, sc, node, s, w, acc, depth=0):
@@ -1206,8 +1233,9 @@ def _(n, w, r):
     if n.c.what == 'surface': simple(n, w, r, 'CL_DIFFUSE', 0, (n('Base Color'), (0.0,), n('Normal'))); simple(n, w, r, 'CL_GLOSSY', 1, (n('Specular'), n('Roughness'), (0.0,), (0.0,), n('Normal'), Z3)); n.c.emission(r, w, n('Emissive Color'), (1.0,))
 @closure('ShaderNodeLightAccumulation')
 def _(n, w, r):
-    n.warn('light accumulation is an Eevee feature; its light is emitted')
-    for k in ('Diffuse', 'Glossy', 'Transmission'): n.c.emission(r, w, n.b.vmath('MULTIPLY', n(k + ' Light'), n(k + ' Color')), (1.0,))
+    if n.c.what == 'surface':
+        from .compat import accumulation
+        n.c.emission(r, w, accumulation(n), (1.,))
 
 @closure('ShaderNodeBsdfPrincipled')
 def _(n, w, r):
@@ -1320,11 +1348,14 @@ class _Deep:
 
 def _constant(f, *v): return all(is_const(x) for x in v if x is not None)
 
-def compile_material(mat, image_slot=None, scene=None):
+def compile_material(mat, image_slot=None, scene=None, npr=None):
     """Compiles a material (None: Blender's default surface). See Program for the result."""
-    p = Program(); c = Compiler(p, 'surface', image_slot, _scene(scene)); L = Linker(p)
+    p = Program(); c = Compiler(p, 'surface', image_slot, _scene(scene)); c.npr = npr; L = Linker(p)
     with _Deep():
         tree, keep = _tree(mat, 'material', p) if mat is not None else (None, None); out = active_output(tree, 'ShaderNodeOutputMaterial') if tree is not None else None
+        if tree is not None and npr is not None:
+            from .compat import material_output
+            out = material_output(tree) or out
         if tree is None:
             r = c.begin('surface'); col = tuple(mat.diffuse_color)[:3] if mat is not None else (.8,) * 3; args = [(col if k == 'Base Color' else {'Roughness': (.5,), 'IOR': (1.5,), 'Alpha': (1.0,), 'Specular IOR Level': (.5,), 'Specular Tint': (1.0,) * 3}.get(k, (0.0,) * n)) for k, n in PRINCIPLED]
             c.closure(r, None, 'CL_PRINCIPLED', 3, args); c.lobes = 2; p.view_color = col; L.add('surface', c.b)
@@ -1354,7 +1385,16 @@ def compile_material(mat, image_slot=None, scene=None):
                 if not n.linked('Surface') and p.flags & MAT_HAS_VOLUME: p.flags |= MAT_VOLUME_ONLY  # rays meet only the medium, never this surface
         else: p.warn('no material output for Cycles; the surface is black')
         if getattr(getattr(mat, 'cycles', None), 'emission_sampling', 'AUTO') == 'NONE': p.flags |= MAT_NO_LIGHT_SAMPLING
-        p.maxLobes = max(c.lobes, 1); r = L.finish(); del keep; return r
+        p.maxLobes = max(c.lobes, 1)
+        r = L.finish()
+        if npr is not None:
+            from .npr_surface import annotate
+            try:
+                r = annotate(r, c, mat, tree, out)
+            except (ValueError, KeyError, AttributeError, IndexError, TypeError, OverflowError, RuntimeError) as exc:
+                p.warn(f'NPR secondary surface fallback: {exc}')
+        del keep
+        return r
 
 def _volume(c, n, sc, out, L, block):
     p = c.prog; em = c.emitted; c.emitted = []; r = c.begin('volume'); flags = p.flags; c.shader(sc, out, n.sock('Volume'), None, r); p.flags = flags

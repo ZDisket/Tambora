@@ -70,6 +70,7 @@ class Cached: __slots__ = ('id', 'sum', 'tris', 'verts', 'attrs', 'uids', 'kind'
 
 class Walk:
     """One pass over the depsgraph: matrices and identity of every renderable instance."""
+    linked = None  # checked linked shape-key groups; never shared between walks
     def __init__(self): self.infos = []; self.index = []; self.which = []; self.lights = []; self.which_l = []; self.hair = []; self.generated = {}; self.rows = []; self.ids = []; self.none = {}; self.fixed = set(); self.whole = False; self.place = self.static = self.seen_geo = self.blocks = self.lane = None; self.geo_notes = (); self.known = set(); self.emitters = {}; self.diced = {}; self.notes = Warnings(); self.obs = {}; self.refs = {}; self.says = {}; self.blind = set(); self.slot = self.at = self.shown = None; self.empties = []; self.cut = False
     # rows: the record of every instance, () where nothing is rendered ; ids: address of its object ; none: ids of the instances without a record ; obs: the original object of every row that is no copy
     # fixed: objects whose geometry nobody evaluates again without a new walk ; whole: every edit needs one ; static: the finished instances, see _patch ; blocks: the materials by id
@@ -138,25 +139,38 @@ class Exporter:
         # Only pure object transforms leave the evaluated materials, visibility, linking
         # and geometry intact. A new graph or any other edit rebuilds the records.
         if not (self.preview and updated is not None and not self.dirty and
+                all(isinstance(tag, tuple) and tag[0] == "moved" for tag in updated) and
                 all(isinstance(u.id, bpy.types.Object) and u.is_updated_transform and
                     not u.is_updated_geometry and not u.is_updated_shading for u in dg.updates)):
             self._moving.clear()
         last, self._last = self._last, None  # an error on the way: the next sync reads everything
         self.view_layer = dg.view_layer_eval  # also when nothing is walked: the one of the last sync may be gone
         fixed = steps is None and before is None  # nothing is asked about other times, for which the scene is evaluated anew
-        progress(.05, 'Reading scene'); said = self._edited(dg, last, updated) if last is not None and updated is not None and fixed and REUSE_WALK else None
-        found = None if said is None else self._reread(dg, last, *said); rows, new, flips = found or (None, [], [])  # rows: of the instances that stand elsewhere, None: anything can be different
+        progress(.05, 'Reading scene')
+        found = None
+        if last is not None and updated is not None and fixed and REUSE_WALK:
+            # A shared evaluated shape may have been split or joined. Revalidate
+            # the whole group or walk anew, never update one member in isolation.
+            said = None if last.linked else self._edited(dg, last, updated)
+            if said is not None: found = self._reread(dg, last, *said)
+            elif self.preview: found = self._advance(dg, last, updated)
+        rows, new, flips = found or (None, [], [])  # rows: of the instances that stand elsewhere, None: anything can be different
         same = found is not None and not flips and 'groups' not in self.dirty; still = same and not new  # the same instances, some of them elsewhere or with other properties ; still: none of those
         w = last if found is not None else self.walk(dg)
         if w is last and len(w.notes): self.warn.merge(w.notes)
         t1 = time.perf_counter()
         if self.carried: self._trim(w)
         cut = self._recut(dg, w) if w is last else set()
+        # Refresh before the unchanged-frame shortcut. A moved light may be the
+        # only change. Replaced instance records must instead be read below.
+        if not (new or flips): self._npr(scene, w)
         if still: self.materials.check_transforms(dg); self.materials.outdated(self.used_keys); still = not self.dirty and not cut and not self.materials.dirty & self.used_keys
         if still: self.seen_geo = w.seen_geo; t2 = time.perf_counter(); n_up = 0; self._view = self._dicing_view = None; [self.warn.merge(n) for n in w.geo_notes]
         else:
             static, w.static = w.static, None; made_of = self._made_of(w) if same and static is not None else None  # edited meshes and materials mostly keep their numbers, and with them the finished instances
-            if new or flips: self._replace(w, new, flips)
+            if new or flips:
+                self._replace(w, new, flips)
+                self._npr(scene, w)
             progress(.15, 'Compiling materials'); only = self._recompile(dg, w) if w is last else None
             yield None
             if only is None:
@@ -226,7 +240,10 @@ class Exporter:
                 if m is None or m & ~dna.PLAIN and (edited or not final) or animated(i.original, 'view_layers', 'collection'): out.add('walk')  # else the list is another one only if what _place compares is
             elif isinstance(i, T.Collection): out.add(('inside', k))  # something in it, or its offset ; members that come and go are reported with the scene
             else:
-                if isinstance(i, T.NodeTree) and not i.is_embedded_data: out.add('groups')  # any material may use a node group
+                # A Geometry Nodes modifier can change on every pose. Its graph
+                # cannot be nested in a shader tree. Keep its own ID and the
+                # walk below for evaluated geometry, attributes and instances.
+                if isinstance(i, T.NodeTree) and not isinstance(i, T.GeometryNodeTree) and not i.is_embedded_data: out.add('groups')
                 out.add(k)
                 if not isinstance(i, (T.Material, T.Light, T.World, T.Image, T.ShaderNodeTree)): out.add('walk')
         out.discard(0); return out
@@ -278,6 +295,7 @@ class Exporter:
         if not light: w.random = np.array(random, np.int32)
         w.objects = objects; self._sort(w)
         if not light:
+            if self.preview: self._linked_shapes(w)
             w.place = self._place(dg); w.fixed.update(k[0] for k in w.generated); [w.known.update(k) for k in w.none.values()]; placed = []
             for f in w.infos:
                 if f.geo.kind in ('SMOKE', 'VOLUME'): w.whole = True  # their grids are read every time
@@ -287,6 +305,41 @@ class Exporter:
                 else: w.notes.merge(self.warn)
             if placed: self._emitters(w, placed)
         return w
+
+    def _linked_shapes(self, w):
+        """Blender can evaluate the same shape key once per linked object.
+
+        Reuse one upload only for a shared unmodified source mesh with exactly
+        the same evaluated positions. Transforms, materials and object attributes
+        remain per instance. Revalidate from scratch on the next evaluation.
+        """
+        groups = {}
+        for f in w.infos:
+            g = f.geo
+            if g.kind != 'MESH' or g.key[0] != 'object' or not g.real or f.par is not None: continue
+            ob = f.ob
+            if ob.mode != 'OBJECT' or len(ob.modifiers) or ob.show_only_shape_key: continue
+            original = ob.original.data
+            if original is None or original.users < 2 or original.shape_keys is None or original.is_editmode: continue
+            key = original.session_uid
+            if key not in groups:
+                groups[key] = g, None
+                continue
+            first, coords = groups[key]
+            if g is first: continue
+            if coords is None:
+                coords = G.positions(first.data)
+                groups[key] = first, coords
+            if not np.array_equal(coords, G.positions(g.data)): continue
+            first.uids.update(g.uids)
+            shape = uid(original.shape_keys)
+            first.uids.update((key, shape))
+            f.geo = first
+            if w.linked is None: w.linked = {}
+            w.linked[first.key] = key, shape, first
+        if w.linked:
+            self._moving.clear()
+            w.objects.clear()  # no per-object _remake path for linked groups
 
     def _emitters(self, w, placed):
         """Notes which rows of the list come from the particles of which object: see _standing."""
@@ -345,6 +398,62 @@ class Exporter:
             if self.preview or placing & (moved | get('again')) or not self._standing(dg, w, placing): return None
             redo -= placing; shaped -= placing
         return redo, moved, shaped, get('inside')
+
+    def _advance(self, dg, w, updated):
+        """Revalidate the rows of a rigid animation without reconstructing its scene.
+
+        In the viewport a new frame can mark every keyed transform as a shading
+        change. Keep the walk only when every identity and all affected traits
+        match. Instances, particles, geometry updates and topology changes use
+        the full walk. The existing _patch path uploads changed transforms only.
+        """
+        if w.static is None or w.fixed or w.hair or w.generated or w.inst.any() or w.cut: return None
+        if w.linked:
+            # Shape-key evaluation reports geometry updates on both the shared
+            # source and its users. No other data edits are safe to fold here.
+            if self.dirty - set().union(*(g.uids for _, _, g in w.linked.values())): return None
+            if 'walk' in updated and not self.dirty: return None
+        elif self.dirty or 'walk' in updated: return None
+        if any(u[0] not in {'moved', 'again'} if isinstance(u, tuple) else
+               (u != 'walk' and not isinstance(u, int)) for u in updated): return None
+        place = self._place(dg)
+        if place[3] == w.place[3] or place[:3] != w.place[:3] or place[4:] != w.place[4:]: return None
+        changed = {u[1] for u in updated if isinstance(u, tuple)} | self.dirty
+        shapes = {}
+        oi = dg.object_instances
+        if len(oi) != w.n: return None
+        for i, item in enumerate(oi):
+            ob, f = item.object, w.rows[i]
+            if item.is_instance or ob.as_pointer() != w.ids[i] or item.show_self != bool(w.show[i]): return None
+            if f == ():
+                if ob.type not in IGNORED: return None
+                continue
+            if f.owner != uid(ob) or f.name != ob.name: return None
+            if f.kind == 'light':
+                if f.owner in changed: return None
+                continue
+            if f.kind != 'MESH' or ob.type != 'MESH' or ob.mode != 'OBJECT' or len(ob.modifiers): return None
+            if f.geo.key[0] == 'data':
+                if ob.data.as_pointer() != f.geo.data.as_pointer(): return None
+            elif w.linked and f.geo.key in w.linked:
+                key, shape, source = w.linked[f.geo.key]
+                original = ob.original.data
+                if (original is None or original.session_uid != key or original.is_editmode or
+                        ob.show_only_shape_key or original.shape_keys is None or uid(original.shape_keys) != shape):
+                    return None
+                coords = G.positions(ob.data)
+                if key in shapes:
+                    if not np.array_equal(shapes[key], coords): return None
+                else:
+                    shapes[key] = coords
+                    source.data, source.ob = ob.data, ob
+            else: return None
+            if f.owner in changed and (not self._as_before(f, dg) or pointers(self._slots(ob)) != pointers(f.slots)): return None
+        matrices = np.ascontiguousarray(self._matrices(oi, w.n))
+        rows = np.flatnonzero((matrices.view(np.uint32) != w.matrix.view(np.uint32)).any(1))
+        w.place = place
+        if len(rows): w.matrix = matrices
+        return rows, [], []
 
     def _standing(self, dg, w, ids):
         """Blender evaluates particle systems again in every frame, also those that stand still. Do these objects still place the same instances, going by where they stand?"""
@@ -782,7 +891,9 @@ class Exporter:
             me, made = self._whole(g)
             if made: g.ob.to_mesh_clear(); return None
             return None if me is None else R.prepare(me, g.slots, g.orco)
-        done = [0]; held = [0]; pending = deque(); worker = ThreadPoolExecutor(1, thread_name_prefix='tambora-upload') if par.WORKERS > 1 and UPLOAD_THREAD else None
+        # No following mesh to read in parallel with a lone viewport upload.
+        threaded = par.WORKERS > 1 and UPLOAD_THREAD and (not self.preview or len(look) > 1)
+        done = [0]; held = [0]; pending = deque(); worker = ThreadPoolExecutor(1, thread_name_prefix='tambora-upload') if threaded else None
         def drain(keep=0):
             while len(pending) > keep:
                 while not pending[0].done(): yield pending[0]
@@ -802,7 +913,9 @@ class Exporter:
             if self.track and g.kind in fibres:
                 new.src = m.src if m.src is not None and m.pos_next is None and k not in moved else m.digest()  # digest: no short way to what they are made from: read again, but not sent again
                 if c is not None and c.id is not None and c.src == new.src: new.id, new.sum = c.id, c.sum; self.meshes[k] = new; return
-            new.sum = m.fingerprint() if self.use_sums else None
+            # A rig can tag every expression mesh for every frame. Compare all
+            # exported streams, including animated UVs and split normals.
+            new.sum = m.fingerprint() if self.use_sums or (self.preview and g.kind == 'MESH') else None
             if c is not None and c.id is not None and new.sum is not None and c.sum == new.sum: new.id = c.id; self.meshes[k] = new; return
             same = c is not None and c.id is not None and (c.kind in fibres) == (g.kind in fibres)
             if c is not None and c.id is not None and not same: self.ctx.mesh_remove(c.id)
@@ -828,6 +941,14 @@ class Exporter:
                         if G.alike(c.sig, sig): continue
                 key = src.get(k)
                 if key is not None and c is not None and c.src == key and c.kind == g.kind and need <= c.attrs: c.uids = g.uids; c.pre = g.pre; continue
+                # Blender re-evaluates entire shape-key stacks for a single
+                # driver. Compare evaluated inputs before expanding triangles.
+                # GPU subdivision and edit cages need _whole() first.
+                if self.preview and g.kind == 'MESH' and not self._temporary(g) and not steps and not around and k not in dice:
+                    sig = G.viewport_key(g.data, g.slots, g.orco)
+                    if sig is not None and c is not None and c.id is not None and c.sig == sig and need <= c.attrs:
+                        c.uids = g.uids
+                        continue
                 if n % 16 == 0: progress(n / len(look))
                 yield None
                 if g.kind in ('SMOKE', 'VOLUME'): yield from drain()  # their grids go to the library from this thread
@@ -1040,6 +1161,10 @@ class Exporter:
             a['particleAge'][sel] = dg.scene.frame_current - rd('birth_time', 1); a['particleLifetime'][sel] = rd('lifetime', 1); a['particleSize'][sel] = rd('size', 1)
 
     # lights, world, cleanup ---------------------------------------------------------------------------------------------------
+    def _npr(self, scene, w):
+        from ..npr import snapshot
+        self.materials.set_npr(snapshot(scene, w, self.use_lights, L.color, DIFFUSE, GLOSSY))
+
     def _lights(self, dg, w):
         out = []
         if not self.use_lights: w.lights, w.which_l = [], []

@@ -1,0 +1,6 @@
+*
+!.gitignore
+!README.md
+!build_provider.cmd
+!ngx_provider.cpp
+!ngx_probe.cpp

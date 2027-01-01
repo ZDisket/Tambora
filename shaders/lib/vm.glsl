@@ -50,6 +50,14 @@ const uint VF_NOISE = 1u, VF_VORONOI = 2u, VF_PATTERN = 4u, VF_GABOR = 8u, VF_IM
 #include "lib/nodes/image.glsl"
 #include "lib/nodes/inputs.glsl"
 
+#ifdef TB_NPR_RAYS
+vec3 nprShadow(const ShadeData sd,vec3 P,vec3 delta,vec3 X,vec3 Y,float radius,float softness,uint mode,uint samples);
+vec3 nprSubsurface(const ShadeData sd,vec3 N,vec3 delta,vec3 color,vec3 radius,vec3 visibility,uint mode,uint samples);
+vec3 nprGather(const ShadeData sd,vec3 normal,uint mode,uint samples,uint limit);
+#elif defined(TB_NPR_RASTER)
+vec3 nprRasterShadow(const ShadeData sd,vec3 P,float softness,uint mode,uint lampSamples);
+vec3 nprRasterSss(const ShadeData sd,vec3 N,vec3 delta,vec3 color,vec3 radius,vec3 visibility,uint mode,uint lampSamples);
+#endif
 struct VmHit { bool hit, self; float t; vec3 P, N; float ao; };
 const uint VM_RAY_AO = 0u, VM_RAY_BEVEL = 1u, VM_RAY_CAST = 2u;
 // kind VM_RAY_AO: ao = fraction of unoccluded directions within `dist` around N; flags bit0 inside, bit1 only local ; VM_RAY_BEVEL: N = averaged normal within
@@ -271,6 +279,37 @@ void vmRun(uint ip, inout ShadeData sd) {
         case OP_WIREFRAME: if (VF(VF_RARE) && VO(OP_WIREFRAME)) { OPS(1u); W1(d, wireframeNode(sd, A1(0u, 0u), mode != 0u)); } break;
         case OP_AO: if (VF(VF_RAYS) && VO(OP_AO)) { OPS(2u); float l = A1(0u, 0u); vec3 N = safeNormalize(A3(1u, 1u), sd.N); W1(d, vmTraceHook(VM_RAY_AO, sd.P, N, N, l, IM(4u), mode, sd).ao); } break;
         case OP_BEVEL: if (VF(VF_RAYS) && VO(OP_BEVEL)) { OPS(2u); float l = A1(0u, 0u); vec3 N = safeNormalize(A3(1u, 1u), sd.N); vec3 r = l > 0.0 ? vmTraceHook(VM_RAY_BEVEL, sd.P, sd.N, sd.N, l, IM(4u), 2u, sd).N : sd.N; W3(d, safeNormalize(N + r - sd.N, N)); } break;
+#ifdef TB_NPR_RAYS
+        case OP_NPR_SHADOW: if (VF(VF_RAYS) && VO(OP_NPR_SHADOW)) {
+            OPS(6u);
+            vec3 trans = nprShadow(sd,A3(0u,0u),A3(1u,3u),A3(2u,6u),A3(3u,9u),A1(4u,12u),A1(5u,13u),mode,IM(14u) & 255u);
+            W3(d,trans);
+        } break;
+        case OP_NPR_SSS: if (VF(VF_RAYS) && VO(OP_NPR_SSS)) {
+            OPS(5u);
+            vec3 scatter = nprSubsurface(sd,A3(0u,0u),A3(1u,3u),A3(2u,6u),A3(3u,9u),A3(4u,12u),mode,IM(15u) & 255u);
+            W3(d,scatter);
+        } break;
+        case OP_NPR_GI: if (VF(VF_RAYS) && VO(OP_NPR_GI)) {
+            OPS(1u); vec3 radiance = nprGather(sd,A3(0u,0u),mode,IM(3u),IM(4u)); W3(d,radiance);
+        } break;
+#elif defined(TB_NPR_RASTER)
+        case OP_NPR_SHADOW: if (VF(VF_RAYS) && VO(OP_NPR_SHADOW)) {
+            OPS(6u);
+            vec3 trans = nprRasterShadow(sd,A3(0u,0u),A1(5u,13u),mode,IM(14u));
+            W3(d,trans);
+        } break;
+        case OP_NPR_SSS: if (VF(VF_RAYS) && VO(OP_NPR_SSS)) {
+            OPS(5u);
+            vec3 scatter = nprRasterSss(sd,A3(0u,0u),A3(1u,3u),A3(2u,6u),A3(3u,9u),A3(4u,12u),mode,IM(15u));
+            W3(d,scatter);
+        } break;
+        case OP_NPR_GI: W3(d,vec3(0)); break;
+#else
+        case OP_NPR_SHADOW: W3(d,vec3(1)); break;
+        case OP_NPR_GI:
+        case OP_NPR_SSS: W3(d,vec3(0)); break;
+#endif
         case OP_RAYCAST: if (VF(VF_RAYS) && VO(OP_RAYCAST)) { OPS(3u); float l = A1(2u, 6u); vec3 P = A3(0u, 0u), D = A3(1u, 3u); VmHit h = VmHit(false, false, l, vec3(0), vec3(0), 1.0); if (l > 0.0) h = vmTraceHook(VM_RAY_CAST, P, sd.N, D, l, 1u, mode << 1, sd);
             W1(d, h.hit ? 1.0 : 0.0); W1(d + 1u, h.hit && h.self ? 1.0 : 0.0); W1(d + 2u, h.hit ? h.t : l); W3(d + 3u, h.hit ? P + D * h.t : vec3(0)); W3(d + 6u, h.hit ? h.N : vec3(0)); } break;
         case OP_VOLATTR: if (VF(VF_VOLUME) && VO(OP_VOLATTR)) { OPS(2u); vec4 v = VM_VOLUME_ATTR(IM(4u), vec4(A3(0u, 0u), A1(1u, 3u)), sd); W4(d, v); } break;

@@ -110,7 +110,7 @@ class Context:
         return n.value
     def begin(self, settings):
         B.call('tbRenderBegin', self.h, C.byref(settings))
-        self._view_shape = (settings.outputHeight, settings.outputWidth, 4) if settings.antialiasing == 2 else (settings.height, settings.width, 4)
+        self._view_shape = (settings.outputHeight, settings.outputWidth, 4) if 2 <= settings.antialiasing <= 10 else (settings.height, settings.width, 4)
     def view_picture(self):
         """The finished picture where the library keeps it: (words for the graphics card, a multiple of 16 bytes; the same as half floats, rows bottom-up). Gone with the next call."""
         p = C.c_void_p(); B.call('tbViewPicture', self.h, C.byref(p)); h, w, _ = self._view_shape

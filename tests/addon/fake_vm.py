@@ -27,6 +27,6 @@ def _compile(block, image_slot, color=(.8, .8, .8)):
     return p
 
 
-def compile_material(m, image_slot=None, scene=None): return _compile(m, image_slot)
+def compile_material(m, image_slot=None, scene=None, npr=None): return _compile(m, image_slot)
 def compile_world(w, image_slot=None, scene=None): return _compile(w, image_slot)
 def compile_light(l, image_slot=None, scene=None): return _compile(l, image_slot)

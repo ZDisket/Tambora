@@ -72,7 +72,85 @@ def _knobs(ns, prefix):
     for k, (label, items) in KNOBS.items(): ns[prefix + k] = EnumProperty(name=label, items=(VIEW_DENOISER if prefix and k == 'denoiser' else AUTO, *(i for i in items if prefix or k != 'denoiser' or i[0] in RENDER_DENOISERS)), default='AUTO')
 
 
+def _npr_update(self, context):
+    # Scene edits need a dependency graph sync even with a stationary camera.
+    self.id_data.update_tag()
+    for area in getattr(getattr(context, 'screen', None), 'areas', ()):
+        if area.type == 'VIEW_3D': area.tag_redraw()
+
+
+DLSS_MODES = (
+    ('OFF', 'Off', 'Use the standard renderer and upscaling settings', 0),
+    ('QUALITY', 'Quality', 'NVIDIA DLSS Super Resolution at 67% per axis', 3),
+    ('BALANCED', 'Balanced', 'NVIDIA DLSS Super Resolution at 58% per axis', 4),
+    ('PERFORMANCE', 'Performance', 'NVIDIA DLSS Super Resolution at 50% per axis', 5),
+    ('DLAA', 'DLAA', 'NVIDIA deep learning anti-aliasing at native resolution', 6),
+    ('RR_QUALITY', 'Ray Reconstruction · Quality', 'NVIDIA DLSS ray reconstruction at 67% per axis', 7),
+    ('RR_BALANCED', 'Ray Reconstruction · Balanced', 'NVIDIA DLSS ray reconstruction at 58% per axis', 8),
+    ('RR_PERFORMANCE', 'Ray Reconstruction · Performance', 'NVIDIA DLSS ray reconstruction at 50% per axis', 9),
+    ('RR_DLAA', 'Ray Reconstruction · DLAA', 'NVIDIA DLSS ray reconstruction at native resolution', 10))
+
+def rr_ready():
+    prefix=os.path.join(os.environ.get('LOCALAPPDATA',''), 'Tambora','DLSS','5.3')
+    return os.name=='nt' and all(os.path.isfile(os.path.join(prefix,name)) for name in ('tb_ngx6.dll','nvngx_dlssd.dll'))
+
+def resolve_dlss(mode, tier, dof=False):
+    if mode.startswith('RR_') and (dof or tier not in ('HYBRID','ULTRA','FULL') or not rr_ready()):
+        return mode[3:]
+    return mode
+
+def dlss_ready():
+    prefix=os.path.join(os.environ.get('LOCALAPPDATA',''), 'Tambora','DLSS','5.3')
+    return os.name=='nt' and os.path.isfile(os.path.join(prefix,'nvngx_dlss.dll')) and any(os.path.isfile(os.path.join(prefix,name)) for name in ('tb_ngx6.dll','tb_ngx5.dll'))
+
+def dlss_problem(scene, ctx, w, h, plain):
+    if not dlss_ready(): return 'NVIDIA DLSS provider is not installed'
+    if 'RTX' not in ctx.device.upper(): return 'an NVIDIA RTX device is required'
+    if not plain or scene.render.film_transparent: return 'requires an opaque perspective or orthographic camera'
+    if min(w,h)<128: return 'output too small'
+    return ''
+
+def apply_dlss(st, mode):
+    num,scale={'QUALITY':(3,1.5),'BALANCED':(4,1.72414),'PERFORMANCE':(5,2.),'DLAA':(6,1.)}[mode.removeprefix('RR_')]
+    if mode.startswith('RR_') and st.tier in (1,2): num+=4
+    st.outputWidth,st.outputHeight=st.width,st.height
+    st.width,st.height=math.ceil(st.width/scale),math.ceil(st.height/scale)
+    st.antialiasing=num
+    st.textureLodBias+=math.log2(st.width/st.outputWidth)
+    st.minSamples=0;st.noiseThreshold=0;st.noiseAfterDenoising=0
+    # Both need the live ray path. The RR branch bypasses REBLUR inside rtBegin.
+    st.denoiser=1 if st.tier else 0
+
 class TamboraSceneSettings(bpy.types.PropertyGroup):
+    preview_interpolation: BoolProperty(name='Motion Interpolation', default=False, update=_npr_update,
+        description='Synthesize a midpoint between recent opaque frames during playback using GPU block motion. Adds up to half a frame of latency. Does not affect final renders')
+    dlss: EnumProperty(name='NVIDIA DLSS',items=DLSS_MODES,default='OFF',update=_npr_update,
+        description='Final Combined renders on NVIDIA RTX. Requires opaque film, no extra passes. Speed and Quality use real-time denoising')
+    preview_dlss: EnumProperty(name='NVIDIA DLSS',items=DLSS_MODES,default='OFF',update=_npr_update,
+        description='Viewport reconstruction on NVIDIA RTX. Overrides the standard upscaler and uses real-time denoising for ray tracing')
+    npr_enabled: BoolProperty(name='Shader to RGB', default=True, update=_npr_update,
+        description='Evaluate lighting for Shader to RGB. Disable to use the original unlit colors')
+    npr_shadows: BoolProperty(name='Shadows', default=True, update=_npr_update,
+        description='Shadows before the ramp. Raster uses the existing shadow atlas and requires lamp shadows')
+    npr_shadow_samples: IntProperty(name='Shadow Samples', default=8, min=1, max=32, update=_npr_update,
+        description='Samples per light before the ramp. One sample uses the light center for hard shadows')
+    npr_transparent_shadows: BoolProperty(name='Transparent Shadows', default=True, update=_npr_update,
+        description='Accumulate colored transmission across up to twelve shadow intersections')
+    npr_sss_samples: IntProperty(name='SSS Samples', default=6, min=1, max=8, update=_npr_update,
+        description='Local shadow diffusion samples per lamp for Shader to RGB in Raster, Speed, Quality and Reference. Thickness is measured separately')
+    npr_gi: BoolProperty(name='Diffuse Global Illumination', default=True, update=_npr_update,
+        description='Gather world lighting, emissive surfaces and diffuse bounce light before the ramp')
+    npr_gi_strength: FloatProperty(name='Indirect Light', default=1., min=0., soft_max=4., update=_npr_update)
+    npr_gi_samples: IntProperty(name='GI Samples', default=8, min=1, max=32, update=_npr_update,
+        description='Cosine-weighted paths per shading point. Increase to smooth the input to a sharp ramp')
+    npr_gi_bounces: IntProperty(name='Diffuse Bounces', default=1, min=1, max=3, update=_npr_update,
+        description='Maximum secondary diffuse surfaces before reaching a world or emissive surface')
+    npr_gain: FloatProperty(name='Direct Light', default=1., min=0., soft_max=4., update=_npr_update,
+        description='Multiplier for direct lighting before the color ramp')
+    npr_ambient: FloatProperty(name='Ambient Fill', default=0., min=0., soft_max=1., update=_npr_update,
+        description='Constant diffuse fill, including areas in shadow')
+    npr_max_lights: IntProperty(name='Light Limit', default=8, min=1, max=16, update=_npr_update,
+        description='Suns first, then the remaining lamps in name order. More lights cost more GPU time')
     tier: EnumProperty(name='Quality', description='Quality tier of final renders', items=TIERS, default='FULL')
     preview_tier: EnumProperty(name='Quality', description='Quality tier of the 3D viewport', items=TIERS, default='HYBRID')
     show_path_tiers: BoolProperty(name='Show Path Traced Tiers', default=False, description='Also offer Reference (slow) and Path Preview in the Quality menus. They follow every light path as Cycles does: for comparisons, not for everyday renders')
@@ -108,7 +186,7 @@ class TamboraSceneSettings(bpy.types.PropertyGroup):
     light_candidates: IntProperty(name='Light Candidates', default=0, min=0, max=64, description='Lights considered per pixel before one is sampled. 0: automatic')
     texture_bias: FloatProperty(name='Texture Detail', default=0, min=-4, max=4, description='Mip level offset. Negative values sharpen, positive values blur')
     ao_distance: FloatProperty(name='AO Distance', default=0, min=0, subtype='DISTANCE', description='0: use the world setting')
-    fast_subsurface: BoolProperty(name='Fast Subsurface', default=False, description='Path tracing: shade subsurface scattering as plain diffuse light instead of following the light inside the object')
+    fast_subsurface: BoolProperty(name='Fast Subsurface', default=False, update=_npr_update, description='Approximate subsurface materials as plain diffuse for faster rendering, including Shader to RGB')
     animation: EnumProperty(name='Animation', default='AUTO', description='How the frames of an animation are rendered in Quality, Speed and Ultra Speed. Single pictures are not affected', items=(  # (1 was a mode on the real-time path, no longer offered)
         ('AUTO', 'Automatic', 'Ultra Speed: Denoise Over Time with 8 samples a frame. Where that is not possible (panoramas, shadow catchers, some graphics cards), Share Light Between Frames with 64. Quality and Speed render every frame on its own', 3),
         ('FRAMES', 'Every Frame on Its Own', 'Each frame is rendered and denoised like a single picture: the sharpest result', 0),

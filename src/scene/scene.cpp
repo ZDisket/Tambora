@@ -192,6 +192,7 @@ bool Scene::shrinkTexture(uint64_t need) {
     Buffer st; Image n; const VkFormat f = a.format;
     try { // by way of system memory, so that the old image can go before the new one comes
         st = g.buffer(o, "texture move", Mem::Readback); g.submit([&](VkCommandBuffer c) { Gpu::barrierAll(c); vkCmdCopyImageToBuffer(c, a.img, VK_IMAGE_LAYOUT_GENERAL, st.buf, m, r.data()); Gpu::barrierAll(c); });
+        emStamps_.clear(); lightDirty_ = true;
         const uint32_t slot = best->slot; g.destroy(a); try { n = g.image(w, h, f, us, "texture", m, 1, best->gray); } catch (const Error&) { n = g.image(w, h, f, us, "texture", m, 1, best->gray); } // one more try: this is smaller than what was just freed
         for (auto& q : r) q.imageSubresource.mipLevel--; g.submit([&](VkCommandBuffer c) { Gpu::barrierAll(c); vkCmdCopyBufferToImage(c, st.buf, n.img, VK_IMAGE_LAYOUT_GENERAL, m, r.data()); Gpu::barrierAll(c); });
         a = n; best->bytes /= 4; g.setTexture(slot, a);
@@ -223,11 +224,11 @@ uint32_t Scene::setImage(const tbImageDesc& d, uint32_t id) {
     // the public id is the bindless slot; 3D grids live in their own table, tagged with the top bit
     const uint32_t key = r.slot | (r.is3D ? 0x80000000u : 0); const size_t at = r.is3D ? kMaxTextures + r.slot : r.slot;
     if (images_.size() <= at) images_.resize(at + 1);
-    images_[at] = r; if (r.is3D) instDirty_ = true; pixelsDirty_ = true; version++, look++, repainted++; return key;
+    images_[at] = r; if (r.is3D) instDirty_ = true; lightDirty_ = pixelsDirty_ = true; version++, look++, repainted++; return key;
 }
 void Scene::removeImage(uint32_t id) {
     const size_t at = id & 0x80000000u ? kMaxTextures + (id & 0x7fffffffu) : id; if (at >= images_.size() || !images_[at].alive) throw Error(Err::BadArgument, "unknown image id");
-    g.removeTexture(images_[at].slot, images_[at].is3D); g.destroy(images_[at].img); images_[at] = {}; version++, look++, repainted++;
+    g.removeTexture(images_[at].slot, images_[at].is3D); g.destroy(images_[at].img); images_[at] = {}; lightDirty_ = true; version++, look++, repainted++;
 }
 
 uint32_t Scene::setMaterial(const tbMaterialDesc& d, uint32_t id) {
@@ -267,6 +268,7 @@ void Scene::setInstances(const tbInstance* in, uint32_t n, uint32_t stride, cons
         if ((uint64_t)s.materialOffset + s.materialCount > nm || !s.materialCount) throw Error(Err::BadArgument, "instance " + std::to_string(i) + " has bad material slots");
     }
     for (uint32_t i = 0; i < nm; i++) if (mt[i] >= matRes_.size()) throw Error(Err::BadArgument, "material table uses an unknown material");
+    if (n != insts.size()) emStamps_.clear();
     std::vector<uint32_t> table(mt, mt + nm); insts.resize(n);
     parallel(n, [&](size_t i, size_t e) { for (; i < e; i++) { take(in[i], insts[i]); insts[i].mesh = in[i].mesh; insts[i].materialBase = in[i].materialOffset; } });
     for (uint32_t i = 0; i < n; i++) if (const uint32_t need = (uint32_t)meshes[in[i].mesh].slotUsed.size(), cnt = in[i].materialCount; need > cnt) { // a mesh can use more slots than the object provides: expand the table so every slot resolves
@@ -299,6 +301,7 @@ void Scene::setLights(const tbLight* in, uint32_t n, uint32_t stride) {
     if (n == lampInputs_.size() && (!n || !std::memcmp(lampInputs_.data(), in, size_t(n) * sizeof(tbLight)))) return;
     std::vector<tbLight> next(n);
     if (n) std::memcpy(next.data(), in, size_t(n) * sizeof(tbLight));
+    emStamps_.clear();
     lights.clear(); portals.clear();
     const float pi = 3.14159265358979f;
     for (uint32_t i = 0; i < n; i++) {
@@ -514,7 +517,7 @@ tbMaterialDesc Scene::normalized(tbMaterialDesc d) { // as setMaterial keeps a p
     return d;
 }
 void Scene::runCompute(const std::string& sh, const void* push, size_t bytes, uint32_t x, uint32_t y, uint32_t z) {
-    static const std::set<std::string> vm = {"displace.comp", "emissive.comp", "bake_world.comp", "lamp_gain.comp"}; // the kernels that run material programs (lib/spec.glsl)
+    static const std::set<std::string> vm = {"displace.comp", "emissive.comp", "emissive.comp:LANES", "bake_world.comp", "lamp_gain.comp"}; // the kernels that run material programs (lib/spec.glsl)
     const auto sp = sh == "displace.comp" ? spec(Runs::Displace) : sh == "vol_bounds.comp" ? spec(Runs::Volume) : vm.count(sh) ? spec(Runs::Surface) : std::vector<uint32_t>{}; std::string key = sh; for (uint32_t v : sp) key += "/" + std::to_string(v); VkPipeline p = pipes_[key];
     if (!p) { bool standIn = false; p = g.shaders->pick(PipeDesc::compute(sh, sp), &standIn); if (standIn) pipes_.erase(key); else pipes_[key] = p; } // a stand-in is not kept: the exact one next time
     g.submit([&](VkCommandBuffer c) { Gpu::barrierAll(c); vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, p); vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipeLayout, 0, 1, &g.set, 0, nullptr); vkCmdPushConstants(c, g.pipeLayout, VK_SHADER_STAGE_ALL, 0, (uint32_t)bytes, push); vkCmdDispatch(c, x, y, z); Gpu::barrierAll(c); }, sh.c_str());
@@ -576,6 +579,7 @@ void Scene::commit(const Buffer& luts) {
         replace(bCode, code.data(), code.size() * 4, "material code"); codeHost = code; codeVersion++; replace(bMat, mats.data(), mats.size() * sizeof(Material), "materials");
     }
     lap("commit: material table"); if (updateFibreLod()) meshDirty_ = instDirty_ = true;
+    if (attrDirty_ || !incrementalEmitters) emStamps_.clear();
     if (attrDirty_) commitInstanceAttributes(); // displacement programs may read Object attributes: the table must be on the GPU first
     if (meshDirty_ || instDirty_ || matDirty_ || pixelsDirty_) { up.flush(); displaceMeshes(luts); pixelsDirty_ = false; } lap("commit: displacement");
     auto meshTable = [&] { std::vector<gpu::Mesh> v; for (auto& m : meshes) v.push_back(m.rec); if (v.empty()) v.emplace_back(); replace(bMesh, v.data(), v.size() * sizeof(gpu::Mesh), "mesh table"); };
@@ -615,6 +619,8 @@ void Scene::commit(const Buffer& luts) {
     lap("commit: attributes, uploads"); if (worldDirty_) { bakeWorld(luts); up.flush(); worldDirty_ = false; } lap("commit: world baked");
     if (lightDirty_ || (wantEmitters && !haveEmitters_)) { lightDirty_ = true; buildLights(luts); } lap("commit: lights");
     if (mediaDirty_) { bakeVolumes(luts); mediaDirty_ = false; }
+    // rt_empos writes interpolated positions during motion blur.
+    if (hasMotion) emStamps_.clear();
     up.flush(); lightDirty_ = false; lap("commit: volumes");
 }
 
@@ -683,19 +689,81 @@ void Scene::buildLights(const Buffer& luts) {
         else if (l.type == LIGHT_SPOT) p *= std::max(0.02, (1.0 - l.spotCos) * 0.5);
         w.push_back(p);
     }
-    RawVec<EmTri> tris; RawVec<float> power; bool same = false; emitters.clear(); emPos.clear(); emCdf.clear(); g.destroy(bEmPos); haveEmitters_ = false;
+    RawVec<EmTri> tris; RawVec<float> power; bool same = false; emitters.clear(); emPos.clear(); emCdf.clear(); haveEmitters_ = false;
+    // Consume the old stamps before doing any GPU work. An interrupted
+    // commit must never reuse a partially overwritten light distribution.
+    std::vector<EmStamp> before, after;
+    before.swap(emStamps_);
+    const bool cache = incrementalEmitters && !hasMotion && !camMover && !wantEmitters &&
+                       emTriCount && 36ull * emTriCount <= (16ull << 20) &&
+                       insts.size() <= 4096 && matTable_.size() <= 65536;
+    if (!emTriCount) g.destroy(bEmPos);
     if (emTriCount) {
         struct Push { uint64_t frame, out, pad[9]; uint32_t u[8]; } pu{}; static_assert(sizeof(Push) == 120);
         std::vector<std::array<uint32_t, 3>> list; for (uint32_t i = 0; i < insts.size(); i++) if (insts[i].lightTriBase != ~0u) list.push_back({i, insts[i].lightTriBase, meshes[insts[i].mesh].rec.triCount});
+        bool partial = cache && bEmTri && bEmPos && list == emList_ && before.size() == list.size() &&
+                       emPower_.size() == emTriCount && emPaint_ == repainted && matTable_ == emMaterials_ &&
+                       !std::memcmp(&emCamera_, &cam, sizeof cam);
+        std::vector<std::array<uint32_t, 2>> ranges;
+        if (cache) {
+            after.reserve(list.size());
+            for (const auto& row : list) {
+                const auto& inst = insts[row[0]];
+                const auto revision = meshes[inst.mesh].revision;
+                const size_t slot = after.size();
+                after.push_back({revision, inst});
+                if (!partial || (before[slot].revision == revision &&
+                    !std::memcmp(&before[slot].instance, &inst, sizeof inst))) continue;
+                // Dispatch one contiguous range per run of changed emitters.
+                if (!ranges.empty() && ranges.back()[0] + ranges.back()[1] == row[1])
+                    ranges.back()[1] += row[2];
+                else ranges.push_back({row[1], row[2]});
+            }
+            if (ranges.size() > 12) partial = false;
+        }
+        if (!partial) { ranges = {{0, emTriCount}}; g.destroy(bEmPos); }
         if (!bEmTri || list != emList_) { // else bEmTri holds this list already: emissive.comp rewrites only the emission of each triangle, the read below all of it
             emList_.clear(); tris.resize(emTriCount); // in the order of lightTriBase
             for (uint32_t i = 0; i < insts.size(); i++) if (const uint32_t b = insts[i].lightTriBase; b != ~0u) parallel(meshes[insts[i].mesh].rec.triCount, [&](size_t t, size_t e) { for (; t < e; t++) tris[b + t] = {i, (uint32_t)t, 0, 0, {0, 0, 0}, 0}; }, 1u << 16);
             lap("lights: emissive triangles listed"); replace(bEmTri, tris.data(), tris.size() * sizeof(EmTri), "emissive triangles"); up.flush(); emList_ = std::move(list); lap("lights: list uploaded");
         } else if (wantEmitters) tris.resize(emTriCount);
-        Frame f{}; fill(f); f.luts = luts.addr; Buffer fb = g.uploadBytes(&f, sizeof f, "frame (lights)"); pu.frame = fb.addr; pu.out = bEmTri.addr; Buffer pb, pw;
+        Buffer fb, pb, pw;
         const uint32_t n = emTriCount, batch = 1u << 21; // bounded dispatches keep the watchdog happy
         const bool small = 36ull * n <= (16ull << 20); // with motion rt_empos.comp fills it for each sample
-        try { if (small || wantEmitters) pb = g.buffer(36ull * n, "emissive positions"); pw = g.buffer(4ull * n, "emissive powers"); pu.pad[0] = pb.addr; pu.pad[1] = pw.addr; for (uint32_t o = 0; o < n; o += batch) { pu.u[0] = o; pu.u[1] = std::min(batch, n - o); runCompute("emissive.comp", &pu, sizeof pu, (pu.u[1] + 63) / 64 > 65535 ? 65535 : (pu.u[1] + 63) / 64, 1, 1); } lap("lights: emission evaluated on the GPU"); power.resize(n); g.read(pw, 0, power.data(), power.size() * 4); if (wantEmitters) { emPos.resize(9ull * n); g.read(pb, 0, emPos.data(), emPos.size() * 4); } lap("lights: powers and positions read back"); } catch (...) { g.destroy(fb); g.destroy(pb); g.destroy(pw); throw; } g.destroy(pw);
+        try {
+            if (partial) { std::swap(bEmPos, pb); power = emPower_; }
+            else {
+                if (small || wantEmitters) pb = g.buffer(36ull * n, "emissive positions");
+                power.resize(n);
+            }
+            uint32_t evaluated = 0;
+            if (!ranges.empty()) {
+                Frame f{}; fill(f); f.luts = luts.addr;
+                fb = g.uploadBytes(&f, sizeof f, "frame (lights)");
+                pu.frame = fb.addr; pu.out = bEmTri.addr;
+                pw = g.buffer(4ull * n, "emissive powers");
+            }
+            pu.pad[0] = pb.addr; pu.pad[1] = pw.addr;
+            for (const auto& span : ranges) {
+                const uint32_t end = span[0] + span[1];
+                evaluated += span[1];
+                for (uint32_t o = span[0]; o < end; ) {
+                    pu.u[0] = o; pu.u[1] = std::min(batch, end - o);
+                    const bool lanes = incrementalEmitters && pu.u[1] <= 65536;
+                    const uint32_t groups = lanes ? (pu.u[1] + 1) / 2 : (pu.u[1] + 63) / 64;
+                    runCompute(lanes ? "emissive.comp:LANES" : "emissive.comp", &pu, sizeof pu, groups, 1, 1);
+                    o += pu.u[1];
+                }
+            }
+            lap("lights: emission evaluated on the GPU");
+            if (std::getenv("TAMBORA_TIMINGS"))
+                std::fprintf(stderr, "[tambora][emitters] %u/%u triangles in %zu runs\n", evaluated, n, ranges.size());
+            for (const auto& span : ranges)
+                g.read(pw, 4ull * span[0], power.data() + span[0], 4ull * span[1]);
+            if (wantEmitters) { emPos.resize(9ull * n); g.read(pb, 0, emPos.data(), emPos.size() * 4); }
+            lap("lights: powers and positions read back");
+        } catch (...) { g.destroy(fb); g.destroy(pb); g.destroy(pw); throw; }
+        g.destroy(pw);
         // Reuse the exact world vertices from emissive.comp while static (fill() hands them out only then). Keep memory bounded
         // for large emissive meshes. A change of instance or mesh rebuilds this table.
         if (small) std::swap(bEmPos, pb);
@@ -718,6 +786,10 @@ void Scene::buildLights(const Buffer& luts) {
         lap("lights: weights"); double sum; auto a = buildAlias(w, sum); lap("lights: alias table"); aliasCount = (uint32_t)a.size(); envPick = sum > 0 ? float(w.back() / sum) : 0;
         if (a.empty()) a.push_back({0, 0, 0, 0});
         replace(bAlias, a.data(), a.size() * sizeof(AliasEntry), "light alias table"); aliasKey_ = std::move(key); emPower_ = std::move(power);
+    }
+    if (cache) {
+        emCamera_ = cam; emPaint_ = repainted; emMaterials_ = matTable_;
+        emStamps_.swap(after);
     }
     emBefore_ = {}; uploadLights(); std::vector<uint32_t> k = lightLinks_; if (k.empty()) k.resize(2, ~0u); replace(bLightLinks, k.data(), k.size() * 4, "light links");
 }

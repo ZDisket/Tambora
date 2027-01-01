@@ -1,11 +1,27 @@
 #version 460
 // The viewport picture in half the bytes, for its way to Blender: colours with a shared exponent (RGB9E5, at most 0.2 % of the largest channel off, negative values become 0),
 // then, where the film is transparent, one byte of alpha per pixel. p[0] picture of binary16 RGBA ; p[1] out ; u[0] pixels ; u[1] 1 with alpha
+#extension GL_EXT_shader_image_load_formatted : require
 #include "lib/common.glsl"
+layout(set=0,binding=3) uniform readonly image2D srImage[];
 #include "lib/reservoir.glsl"
 layout(local_size_x = 64) in; // four neighbouring pixels each: their alphas share a word
 void main() {
     uint k = (gl_WorkGroupID.y * 1024u + gl_WorkGroupID.x) * 64u + gl_LocalInvocationID.x, a = 0u; if (4u * k >= pc.u[0]) return;
+    if (pc.u[2] != 0u) {
+        for (uint j=0u;j<4u;j++) {
+            uint i=4u*k+j; if(i>=pc.u[0])break;
+            ivec2 px=ivec2(i%pc.u[3],i/pc.u[3]);
+            vec3 rgb=imageLoad(srImage[pc.u[4]],px).rgb;
+            if (!finite3(rgb)) rgb=vec3(0);
+            if (pc.u[2]==1u) RwU32(pc.p[1]+4ul*i).v=packE5(rgb);
+            else {
+                RwU32(pc.p[1]+8ul*i).v=packHalf2x16(rgb.rg);
+                RwU32(pc.p[1]+8ul*i+4ul).v=packHalf2x16(vec2(rgb.b,1));
+            }
+        }
+        return;
+    }
     for (uint j = 0u; j < 4u; j++) { uint i = 4u * k + j; if (i >= pc.u[0]) break; vec2 rg = unpackHalf2x16(U32(pc.p[0] + 8ul * i).v), ba = unpackHalf2x16(U32(pc.p[0] + 8ul * i + 4ul).v); RwU32(pc.p[1] + 4ul * i).v = packE5(vec3(rg, ba.x)); a |= uint(ba.y * 255.0 + 0.5) << (8u * j); }
     if (pc.u[1] != 0u) RwU32(pc.p[1] + 4ul * (pc.u[0] + k)).v = a;
 }

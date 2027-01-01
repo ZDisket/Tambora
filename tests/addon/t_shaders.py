@@ -132,4 +132,29 @@ def windows():
         check('Windows: later work reuses it', made == [True], made)
 
 
-run(edits, switch, operator, lifecycle, compiling, windows)
+def shader_to_rgb():
+    from tambora import vm, npr
+    sc, m = scene()
+    tree = m.node_tree
+    tree.nodes.clear()
+    new = tree.nodes.new
+    link = tree.links.new
+    diffuse = new('ShaderNodeBsdfDiffuse')
+    convert = new('ShaderNodeShaderToRGB')
+    ramp = new('ShaderNodeValToRGB')
+    emission = new('ShaderNodeEmission')
+    output = new('ShaderNodeOutputMaterial')
+    output.target = 'EEVEE'
+    link(diffuse.outputs[0], convert.inputs[0])
+    link(convert.outputs['Color'], ramp.inputs['Fac'])
+    link(ramp.outputs['Color'], emission.inputs['Color'])
+    link(emission.outputs[0], output.inputs['Surface'])
+    lamp = npr.Lamp('SUN', (0., 0., 0.), (0., 0., 1.), (1., 1., 1.), True)
+    state = npr.State(True, 0., (lamp,))
+    lit = vm.compile_material(m, scene=sc, npr=state)
+    dark = vm.compile_material(m, scene=sc, npr=state._replace(lamps=()))
+    check('EEVEE Shader to RGB uses the light snapshot', lit.npr_key == state and not lit.warnings, lit.warnings)
+    check('removing a light changes the compiled ramp material', not np.array_equal(lit.code, dark.code))
+
+
+run(edits, switch, operator, lifecycle, compiling, windows, shader_to_rgb)

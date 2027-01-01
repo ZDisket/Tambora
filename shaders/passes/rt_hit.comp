@@ -4,6 +4,7 @@
 // path, which the tier 3 wavefront follows. Follows pt_shade.comp for a vertex at depth 1; a change there must be repeated here.
 #include "lib/spec.glsl"
 #include "lib/surface.glsl"
+#define TB_NPR_RAYS 1
 #include "lib/vm.glsl"
 #include "lib/lights.glsl"
 #include "lib/trace.glsl"
