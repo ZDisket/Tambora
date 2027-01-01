@@ -22,7 +22,7 @@ struct Oidn3 {
 uint32_t oidn3Speed(Gpu& g); // tbInfo.oidn3
 bool oidn3Counts(); // the network for saved animations with 8 to 32 samples is there
 std::unique_ptr<Oidn3> makeOidn3(Gpu& g, bool fast, std::string& why, bool counts = false); // fast: a little less exact, for the 3D view
-struct Oidn3Start { std::unique_ptr<Oidn3> made; std::string why; };
+struct Oidn3Start { std::unique_ptr<Oidn3> made; std::string why; bool tight = false; }; // tight: only GPU memory was missing
 std::future<Oidn3Start> startOidn3(Gpu& g, bool fast, uint32_t w, uint32_t h, uint32_t W, uint32_t H); // the same on another thread, at this size and with its kernels compiled ; needs Gpu::sideQueue
 // nullptr when the library is missing or unusable ; why: one line for the log
 std::unique_ptr<DenoiserBackend> makeNrd(Gpu& g, uint32_t w, uint32_t h, NrdKind kind, std::string& why);

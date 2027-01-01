@@ -220,7 +220,7 @@ void Renderer::rtBegin() {
     { static const char* e = std::getenv("TAMBORA_RT_DENOISER"); if (e) S.denoiser = (uint32_t)std::atoi(e); } // for measurements: DN_*
     if (S.oidn && S.oidn->fast != oidnFast_) { S.oidn.reset(); S.drop = true; } // the other kind: another history
     if (S.denoiser == DN_OIDN3 && (set_.flags & RTS_LATER) && g_.sideQueue && !S.oidn && S.oidnWhy.empty()) { // the 3D view does not wait for it
-        if (!S.coming.valid()) S.coming = startOidn3(g_, oidnFast_, w_, h_, set_.antialiasing == 2 ? set_.outputWidth : w_, set_.antialiasing == 2 ? set_.outputHeight : h_); if (S.came()) S.take(); if (!S.oidn) S.denoiser = DN_REBLUR;
+        if (!S.coming.valid()) S.coming = startOidn3(g_, oidnFast_, w_, h_, set_.antialiasing == 2 ? set_.outputWidth : w_, set_.antialiasing == 2 ? set_.outputHeight : h_); if (S.came()) S.take(true); if (!S.oidn) S.denoiser = DN_REBLUR;
     }
     const uint64_t look = sc_.look - sc_.reshaped - sc_.repainted; /* a mesh in a new pose keeps the history: it counts as movement */ if (set_.resetHistory == 1 || (set_.resetHistory != 2 && S.paint != sc_.repainted) || S.tier != set_.tier || S.look != look || S.instCount != sc_.insts.size() || S.triCount != sc_.emTriCount || S.lightCount != sc_.lights.size()) S.drop = true;
     S.tier = set_.tier; S.look = look; S.paint = sc_.repainted; S.instCount = (uint32_t)sc_.insts.size(); S.triCount = sc_.emTriCount; S.lightCount = (uint32_t)sc_.lights.size();
@@ -265,8 +265,8 @@ void Renderer::rtSample() {
             if (!S.oidn && S.coming.valid()) S.take(); if (!S.oidn && S.oidnWhy.empty()) { S.oidn = makeOidn3(g_, oidnFast_, S.oidnWhy); if (!S.oidn) logf("%s: using REBLUR", S.oidnWhy.c_str()); }
             const bool bigger = set_.antialiasing == 2; const uint32_t W = bigger ? set_.outputWidth : w_, H = bigger ? set_.outputHeight : h_;
             if (S.oidn) try { if (S.oidn->w != w_ || S.oidn->h != h_ || S.oidn->W != W || S.oidn->H != H) { S.drop = true; GpuTurn turn; S.oidn->resize(w_, h_, W, H); } if (const VkDeviceSize n = (VkDeviceSize)W * H * 8; bigger && S.clean.size != ((n + 15) & ~15ull)) { g_.destroy(S.clean); S.clean = g_.buffer(n, "clean picture"); } }
-                catch (const Error& e) { S.oidn.reset(); S.oidnWhy = e.what(); logf("%s: using REBLUR", e.what()); }
-            if (!S.oidn) S.denoiser = DN_REBLUR; else if (S.dnKind != DN_OIDN3) { S.dn.reset(); S.dnKind = DN_OIDN3; S.up.release(g_); S.drop = true; }
+                catch (const Error& e) { S.oidn.reset(); if (e.code == Err::OutOfMemory && (set_.flags & RTS_LATER)) throw; /* the 3D view tries a smaller picture */ S.oidnWhy = e.what(); logf("%s: using REBLUR", e.what()); }
+            if (!S.oidn) S.denoiser = DN_REBLUR; else if (S.dnKind != DN_OIDN3) { S.dn.reset(); for (Buffer* b : {&S.own[0], &S.own[1], &S.ownTmp[0], &S.ownTmp[1]}) g_.destroy(*b); /* the one that stood in: 144 bytes a pixel */ S.dnKind = DN_OIDN3; S.up.release(g_); S.drop = true; }
         } else { if (set_.denoiser != 10 && S.came()) S.coming.get(); if (S.oidn) { S.oidn.reset(); g_.destroy(S.clean); S.drop = true; } }
         if (S.denoiser == DN_RELAX || S.denoiser == DN_REBLUR) { // a missing library is no error: the own filter takes over
             if (S.dnKind != S.denoiser) { std::string why; S.dn.reset(); try { S.dn = makeNrd(g_, w_, h_, S.denoiser == DN_RELAX ? NrdKind::Relax : NrdKind::Reblur, why); } catch (const Error& e) { if (e.code != Err::Generic) throw; why = e.what(); } S.dnKind = S.denoiser; if (!S.dn && !S.said) { logf("%s: using the built-in denoiser", why.c_str()); S.said = true; } S.drop = true; }

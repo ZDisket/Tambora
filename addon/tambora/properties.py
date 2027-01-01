@@ -142,9 +142,10 @@ def knob(t, name, preview):
     return NONE if v in ('AUTO', '') else next(i[3] for i in KNOBS[name][1] if i[0] == v)  # '': a stored choice that is no longer offered
 
 
-def upscale(t, s, setting=None):
+def upscale(t, s, setting=None, least=1.):
     """Applies the FSR setting to the tbSettings of a real-time picture (tiers 1 and 2) of s.width x s.height pixels: from here on that is the size of the finished picture."""
     k = RATIO.get(setting or t.upscaling)
+    if least > (k or 1.): k = least  # least: the 3D view is short of memory
     if k is None: return False
     s.outputWidth, s.outputHeight = s.width, s.height; s.width, s.height = max(math.ceil(s.width / k), 1), max(math.ceil(s.height / k), 1); s.antialiasing = 2; s.upscaleSharpness = t.upscale_sharpness
     s.textureLodBias += math.log2(s.width / s.outputWidth)  # textures as sharp as at full size

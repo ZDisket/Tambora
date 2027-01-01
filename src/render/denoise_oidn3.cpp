@@ -85,7 +85,7 @@ struct Oidn3Impl final : Oidn3 {
         const int v = A.GetDeviceInt(dev, "version"); logf("denoiser: Open Image Denoise %d.%d.%d on Vulkan%s (%s)", v / 10000, v / 100 % 100, v % 100, fast ? ", fast" : "", g.caps.coopMatrixFast ? "cooperative matrices" : g.caps.dotProduct ? "dot products" : "plain");
     }
     ~Oidn3Impl() override { drop(); if (dev) api().ReleaseDevice(dev); }
-    void check() const { const char* m = nullptr; if (api().GetDeviceError(dev, &m)) throw Error(Err::Generic, std::string("Open Image Denoise 3: ") + (m ? m : "error")); }
+    void check() const { const char* m = nullptr; if (const int k = api().GetDeviceError(dev, &m)) throw Error(k == 4 /* OIDN_ERROR_OUT_OF_MEMORY */ ? Err::OutOfMemory : Err::Generic, std::string("Open Image Denoise 3: ") + (m ? m : "error")); }
     void drop() { const Api& A = api(); if (filter) A.ReleaseFilter(filter); filter = nullptr; for (auto& b : shared) { if (b) A.ReleaseBuffer(b); b = nullptr; } g.destroy(in); g.destroy(out); w = h = W = H = 0; }
     void allocate(uint32_t w_, uint32_t h_, uint32_t W_, uint32_t H_) { const size_t n = size_t(w_) * h_, N = size_t(W_) * H_; drop(); try { in = g.buffer(n * 44, "denoiser: noisy picture and guides"); out = g.buffer(N * 8, "denoiser: clean picture"); } catch (...) { drop(); throw; } w = w_; h = h_; W = W_; H = H_; }
     void commit() {
@@ -107,7 +107,7 @@ uint32_t oidn3Speed(Gpu& g) { static std::mutex m; static VkPhysicalDevice asked
 std::unique_ptr<Oidn3> makeOidn3(Gpu& g, bool fast, std::string& why, bool counts) { why = api().error; if (!why.empty()) return nullptr; try { GpuTurn turn; auto o = std::make_unique<Oidn3Impl>(g, fast); o->counts = counts; o->open(g.queue); return o; } catch (const Error& e) { why = e.what(); return nullptr; } }
 std::future<Oidn3Start> startOidn3(Gpu& g, bool fast, uint32_t w, uint32_t h, uint32_t W, uint32_t H) {
     std::shared_ptr<Oidn3Impl*> o(new Oidn3Impl*(nullptr), [](Oidn3Impl** p) { delete *p; delete p; }); // a task must be copyable
-    try { *o = new Oidn3Impl(g, fast); (*o)->allocate(w, h, W, H); } catch (const Error& e) { std::promise<Oidn3Start> p; p.set_value({nullptr, e.what()}); return p.get_future(); } // memory is counted on the thread of the renderer
-    return std::async(std::launch::async, [o, &g]() -> Oidn3Start { try { if (!api().lib) return {nullptr, api().error}; (*o)->open(g.sideQueue); (*o)->commit(); std::unique_ptr<Oidn3> made(*o); *o = nullptr; return {std::move(made), ""}; } catch (const std::exception& e) { return {nullptr, e.what()}; } });
+    try { *o = new Oidn3Impl(g, fast); (*o)->allocate(w, h, W, H); } catch (const Error& e) { std::promise<Oidn3Start> p; p.set_value({nullptr, e.what(), e.code == Err::OutOfMemory}); return p.get_future(); } // memory is counted on the thread of the renderer
+    return std::async(std::launch::async, [o, &g]() -> Oidn3Start { try { if (!api().lib) return {nullptr, api().error}; (*o)->open(g.sideQueue); (*o)->commit(); std::unique_ptr<Oidn3> made(*o); *o = nullptr; return {std::move(made), ""}; } catch (const Error& e) { return {nullptr, e.what(), e.code == Err::OutOfMemory}; } catch (const std::exception& e) { return {nullptr, e.what()}; } });
 }
 } // namespace tb

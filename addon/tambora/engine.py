@@ -402,10 +402,13 @@ class TamboraRender(bpy.types.RenderEngine):
         live = st.denoiser == 7 or (st.tier in (1, 2) and st.denoiser not in (0, 2, 3))
         moved = pose != vs.pose
         # A temporal history must stay at the same resolution across camera moves.
-        scale = vs.pace.scale(moved or vs.dirty, st.tier, scene.tambora.use_adaptive_resolution and not live)
+        size = w * h; scale = vs.pace.scale(moved or vs.dirty, st.tier, scene.tambora.use_adaptive_resolution and not live)
         w, h = st.width, st.height = max(round(w * scale), 1), max(round(h * scale), 1)
         shown = w, h  # the finished picture; with upscaling w and h become the size that is rendered
-        if live and st.tier in (1, 2) and plain and properties.upscale(scene.tambora, st): w, h = st.width, st.height
+        enlarge = live and st.tier in (1, 2) and plain; less = vs.fit(st.tier, scene.tambora.upscaling, size)
+        if enlarge and properties.upscale(scene.tambora, st, least=less): w, h = st.width, st.height
+        elif less > 1: shown = w, h = st.width, st.height = max(round(w / less), 1), max(round(h / less), 1)
+        if less == FIT[-1]: st.flags &= ~properties.RTS_LATER  # the last try: with whatever denoiser finds room
         setup = bytes(st)
         if vs.starting and s.ctx.info().starting != 1: vs.starting = False; vs.reset = True  # the denoiser is ready: a new picture with it
         if moved: ex.move_camera(view)
@@ -458,8 +461,11 @@ class TamboraRender(bpy.types.RenderEngine):
                 i = s.ctx.info(); vs.starting = i.starting > 0
                 self.update_memory_stats(memory_used=i.vramUsed / 2 ** 20, memory_peak=i.vramPeak / 2 ** 20)
                 if same and n == 1: vs.pace.took(time.perf_counter() - t, scale)
-                self.update_stats('', f'Tambora | Sample {min(vs.done, vs.samples)}/{vs.samples} | {vs.cost * 1000:.1f} ms | VRAM {i.vramUsed / 2 ** 30:.2f} GB')
+                self.update_stats('', f'Tambora | Sample {min(vs.done, vs.samples)}/{vs.samples} | {vs.cost * 1000:.1f} ms | VRAM {i.vramUsed / 2 ** 30:.2f} GB' + (f' | Not enough video memory for the full size: {w} x {h} pixels' if less > 1 else ''))
         except B.TamboraError as e:
+            if e.code == 2 and vs.squeeze():
+                if not vs.told: vs.told = True; print(f'[tambora] {e}: the 3D view is rendered smaller', flush=True)
+                _expire(); self._draw(scene, x0, y0, x1 - x0, y1 - y0); self.tag_redraw(); return
             if e.code != 7: raise
             vs.reset, vs.done, vs.shape = True, 0, None; return wait('a few')  # a program that prepare_view did not foresee: it is being compiled, and the picture before stays
         # A depsgraph sync can invalidate the published statistics even when
@@ -504,6 +510,8 @@ class TamboraRender(bpy.types.RenderEngine):
 SLICE = .08  # s that the 3D view reads the scene at a time when it is opened. Blender's window stands still meanwhile
 
 
+FIT = 1., 1.5, 2., 3.  # sizes a 3D view tries when video memory runs out
+
 class ViewState:
     def __init__(self):
         self.context = self.note = self.graph = None; self.stopped = 0  # reading the scene: Blender's context of this call ; for the end of it ; the depsgraph it is read from ; how often in a row Blender changed the scene before that
@@ -514,6 +522,18 @@ class ViewState:
         self.dirty = self.reset = True
         self.start = 0.
         self.size = None; self.screen = viewport.Screen(); self.picture = None; self.pace = viewport.Pace()
+        self.less = 0; self.asked = None; self.told = False  # short of video memory: step of FIT ; (tier, upscaling, pixels) it was found with ; said so in the console
+
+    def fit(self, tier, upscaling, pixels):
+        """How many times smaller on each side this view is rendered because the full size found no room. Full size gets another chance with other settings or a much smaller view."""
+        if self.less and (self.asked[:2] != (tier, upscaling) or pixels < .7 * self.asked[2]): self.less = 0
+        if not self.less: self.asked = tier, upscaling, pixels
+        return FIT[self.less]
+
+    def squeeze(self):
+        """The next smaller size, after a picture that found no room. False: there is none."""
+        if self.less + 1 >= len(FIT): return False
+        self.less += 1; self.done, self.reset, self.shape, self.size = 0, True, None, None; return True
 
 
 keep_picture = False  # tests: last_view['image'] holds a copy of the picture
