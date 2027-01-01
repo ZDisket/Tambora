@@ -94,10 +94,15 @@ void Renderer::rtAllocate() {
     const VkDeviceSize n = (VkDeviceSize)w_ * h_; if (R.live && (R.lw != w_ || R.lh != h_)) {
         auto keep = std::move(R.oidn); auto way = std::move(R.coming); R.releaseLive(g_); R.oidn = std::move(keep); R.coming = std::move(way); try { // it takes another size by itself, and starting it takes long
             R.surf[1] = g_.buffer(n * sizeof(Surf), "surfaces (previous)"); R.di[1] = g_.buffer(n * sizeof(ResDI), "light reservoirs (previous)"); R.gi[1] = g_.buffer(n * sizeof(ResGI), "indirect reservoirs (previous)"); R.sfilm = g_.buffer(n * 16 * SF_SLOTS, "sharp light"); R.lit = g_.buffer(n * 32, "resampled light");
-            R.color = g_.buffer(n * 16, "composed frame"); R.steps = g_.buffer(n * 8, "steps of bent surfaces"); for (auto& b : R.taa) b = g_.buffer(n * 16, "antialiasing history"); R.cache = g_.buffer(sizeof(CacheCell) << CACHE_BITS, "light cache"); R.cacheAcc = g_.buffer(16ull << CACHE_BITS, "light cache deposits");
+            R.color = g_.buffer(n * 16, "composed frame"); R.steps = g_.buffer(n * 8, "steps of bent surfaces"); R.cache = g_.buffer(sizeof(CacheCell) << CACHE_BITS, "light cache"); R.cacheAcc = g_.buffer(16ull << CACHE_BITS, "light cache deposits");
             const VkFormat fm[RtState::ImgCount] = {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R8_UNORM}; static const char* nm[] = {"motion", "normal and roughness", "view depth", "diffuse light", "specular light", "diffuse light (filtered)", "specular light (filtered)", "history confidence"};
             for (int k = 0; k < RtState::ImgCount; k++) { R.img[k] = g_.image(w_, h_, fm[k], VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, nm[k]); R.slot[k] = g_.addStorageImage(R.img[k]); }
         } catch (...) { R.releaseLive(g_); throw; } R.lw = w_; R.lh = h_; }
+    // DLSS supplies its own history. Release a previous TAA pair even on same-size DLAA switches.
+    if (R.live) for (auto& b : R.taa) {
+        if (wantsSR()) { if (b) g_.destroy(b); }
+        else if (!b) b = g_.buffer(n * 16, "antialiasing history");
+    }
     if (R.still && !R.cacheAcc) { if (!R.cache) R.cache = g_.buffer(sizeof(CacheCell) << CACHE_BITS, "light cache"); R.cacheAcc = g_.buffer(16ull << CACHE_BITS, "light cache deposits"); }
     if ((dims() ? R.live : glow()) && R.glow.size < n * 16) { g_.destroy(R.glow); R.glow = g_.buffer(n * 16, "light of media"); }
     if (dims() && R.medT.size < n * 16) { g_.destroy(R.medT); R.medT = g_.buffer(n * 16, "what media leave of surfaces"); }
@@ -211,6 +216,18 @@ void Renderer::rtBegin() {
     if (!rt_) { rt_ = std::make_unique<RtState>(); rt_->live = true; } RtState& S = *rt_; f_.flags &= ~FR_MOTION; // shutter blur belongs to accumulation
     S.denoiser = d == 0 ? DN_NONE : d == 4 ? DN_RELAX : d == 6 ? DN_OWN : d == 10 ? DN_OIDN3 : DN_REBLUR; // REBLUR keeps moving shadows smoother than RELAX
     { static const char* e = std::getenv("TAMBORA_RT_DENOISER"); if (e) S.denoiser = (uint32_t)std::atoi(e); } // for measurements: DN_*
+    if (wantsSR()) for (auto& b : S.taa) if (b) g_.destroy(b);
+    if (wantsRR()) {
+        // The neural reconstruction owns both denoising and antialiasing.
+        if (S.dn || S.oidn || S.coming.valid() || S.own[0] || S.up.w) {
+            S.dn.reset(); S.drop = true;
+            if (S.coming.valid()) S.coming.get();
+            S.oidn.reset(); g_.destroy(S.clean);
+            for (auto* b : {&S.own[0], &S.own[1], &S.ownTmp[0], &S.ownTmp[1]}) g_.destroy(*b);
+            S.up.release(g_);
+        }
+        S.dnKind = S.denoiser = DN_NONE;
+    }
     if (S.oidn && S.oidn->fast != oidnFast_) { S.oidn.reset(); S.drop = true; } // the other kind: another history
     if (S.denoiser == DN_OIDN3 && (set_.flags & RTS_LATER) && g_.sideQueue && !S.oidn && S.oidnWhy.empty()) { // the 3D view does not wait for it
         if (!S.coming.valid()) S.coming = startOidn3(g_, oidnFast_, w_, h_, set_.antialiasing == 2 ? set_.outputWidth : w_, set_.antialiasing == 2 ? set_.outputHeight : h_); if (S.came()) S.take(); if (!S.oidn) S.denoiser = DN_REBLUR;
@@ -462,7 +479,20 @@ void Renderer::rtSample() {
         const VkPipeline p = pipe("rt_oidn.comp:OUT"); gr_.pass("denoiser: result", {R(D.out, Use::CompR), R(S.color, Use::CompRW), bigger ? R(S.clean, Use::CompW) : R(film_, Use::CompRW)}, [=, this](VkCommandBuffer c) { bind(c, p, po); vkCmdDispatch(c, (po.u[2] + 7) / 8, (po.u[3] + 7) / 8, 1); });
     }
     rtBlur();
-    if (S.denoiser == DN_OIDN3) {} else if (set_.antialiasing == 2) rtUpscale(changed);
+    if (sr_.session) {
+        if (S.age==0) sr_.reset=true;
+        Push px=pu; px.u[4]=1;
+        std::vector<Graph::Ref> refs = {R(S.color, Use::CompR),I(St::Z, Use::CompR),I(St::Mv, Use::CompR)};
+        for(uint32_t k=0;k<3;k++){px.u[k]=sr_.slot[k];refs.push_back(Graph::r(sr_.image[k],Use::CompW));}
+        if (wantsRR()) {
+            mat4(f_.worldToCam,sr_.worldToView);
+            proj4(f_.cam.frustum,f_.cam.type==CAM_ORTHO,f_.cam.nearClip,f_.cam.farClip,sr_.viewToClip);
+            px.u[3]=sr_.slot[4]; px.u[4]=2;
+            refs.insert(refs.end(), {R(S.gbuf,Use::CompR),I(St::Spec,Use::CompR),I(St::Nr,Use::CompR),
+                I(St::ODiff,Use::CompW),I(St::OSpec,Use::CompW),I(St::Diff,Use::CompW),Graph::r(sr_.image[4],Use::CompW)});
+        }
+        full("super resolution: guides", "rt_taa.comp", px, std::move(refs));
+    } else if (S.denoiser == DN_OIDN3) {} else if (set_.antialiasing == 2) rtUpscale(changed);
     else if (set_.antialiasing != 0) full("antialiasing", "rt_taa.comp", pu, {R(S.color, Use::CompR), R(S.taa[old], Use::CompR), R(S.taa[cur], Use::CompW), R(film_, Use::CompRW), I(St::Z, Use::CompR), I(St::Mv, Use::CompR), I(St::Conf, Use::CompR)});
     S.camPrev = f_.cam.toWorld; S.w2cPrev = f_.worldToCam; S.frustumPrev = f_.cam.frustum; S.jitterPrev = f_.jitter; S.flip ^= 1; S.seq++; S.age++;
 }

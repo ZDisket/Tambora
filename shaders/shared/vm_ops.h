@@ -78,6 +78,9 @@ const uint OP_POINTINFO = 50u;     // 3 | - | 0 : mode 0 position 1 radius 2 ran
 const uint OP_VOLATTR = 51u;       // 4 | 3 1 | 1 : attribute lookup inside volumes ; imm name hash
 const uint OP_RADIALTILE = 52u;    // 6 | 3 1 1 | 0 : vector sides roundness ; coordinates, id, width, rotation ; mode bit0 normalize
 const uint OP_RAYCAST = 53u;       // 9 | 3 3 1 | 0 : position direction length ; hit self distance position normal ; mode bit0 only local (rays)
+const uint OP_NPR_SHADOW = 55u; // 3 | 3 3 3 3 1 1 | 1 : origin, centre vector, two axes, radius, softness, samples
+const uint OP_NPR_GI = 56u;     // 3 | 3 | 2 : normal, samples, lamp limit
+const uint OP_NPR_SSS = 57u;    // 3 | 3 3 3 3 3 | 1 : normal, light vector, albedo, scaled radius, ordinary shadow, samples
 const uint OP_FALLOFF = 54u;       // 1 | 1 1 | 0 : strength smooth ; mode 0 quadratic 1 linear 2 constant
 // Textures
 const uint OP_TEX_IMAGE = 64u;     // 4 | 3 | 6 : imm image word, box blend, tile table or ~0, lod source (bit 3: shapes the relief, FR_FINE_RELIEF), lod uv hash, lod scale ; mode 0 flat 1 box 2 sphere 3 tube

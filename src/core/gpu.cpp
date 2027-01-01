@@ -104,6 +104,15 @@ void Gpu::createInstance(const Options& o) {
     std::vector<const char*> exts;
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &ai;
+#ifdef _WIN32
+    // Vulkan 1.3 already has these core commands. Advertise the KHR alias to external upscalers.
+    uint32_t ni = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &ni, nullptr);
+    std::vector<VkExtensionProperties> instanceExt(ni);
+    vkEnumerateInstanceExtensionProperties(nullptr, &ni, instanceExt.data());
+    for (const auto& ext : instanceExt) if (std::strcmp(ext.extensionName,"VK_KHR_get_physical_device_properties2")==0)
+        exts.push_back("VK_KHR_get_physical_device_properties2");
+#endif
     VkDebugUtilsMessengerCreateInfoEXT mi{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
     mi.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
     mi.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT;
@@ -249,6 +258,12 @@ void Gpu::createDevice(const Options& o) {
         if (vfam != UINT32_MAX) de.insert(de.end(), {"VK_KHR_video_queue", "VK_KHR_video_encode_queue", "VK_KHR_video_encode_h264"});
     }
 
+#ifdef _WIN32
+    if (hasExt(ep, "VK_NVX_binary_import") && hasExt(ep, "VK_NVX_image_view_handle")) {
+        for (auto name : {"VK_NVX_binary_import","VK_NVX_image_view_handle","VK_KHR_push_descriptor","VK_KHR_buffer_device_address"})
+            if (hasExt(ep,name) && std::none_of(de.begin(),de.end(),[&](const char* x){return std::strcmp(x,name)==0;})) de.push_back(name);
+    }
+#endif
     const float prio[2] = {1.f, .5f};
     VkDeviceQueueCreateInfo qi[2] = {{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}, {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}}; for (auto& q : qi) { q.queueCount = 1; q.pQueuePriorities = prio; } if (qf[qfam].queueCount > 1) qi[0].queueCount = 2; qi[0].queueFamilyIndex = qfam; qi[1].queueFamilyIndex = vfam;
     VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2};

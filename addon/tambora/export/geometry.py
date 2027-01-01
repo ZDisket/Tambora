@@ -89,6 +89,25 @@ def positions(me):
     return read(a.data, 'vector', nv * 3, F32).reshape(nv, 3) if a is not None and len(a.data) == nv else read(me.vertices, 'co', nv * 3, F32).reshape(nv, 3)
 
 
+def viewport_key(me, need, undeformed):
+    """Hash evaluated inputs in place before triangulation. Release all RNA
+    references before returning to Blender. UV order matters, including
+    animated corner data whose sum and sum of squares stay constant."""
+    if me is None or not len(me.polygons): return None
+    head, arrays, uv = source(me, need, undeformed)
+    # Include the evaluated split normals themselves for data transfer,
+    # Set Mesh Normal and other custom normals supplied by modifiers.
+    if me.has_custom_normals:
+        normals = me.corner_normals
+        n = len(normals)
+        if not n: return None
+        raw_normals = raw(normals, n, 12)
+        arrays.append(read(normals, 'vector', 3 * n, F32) if raw_normals is None else raw_normals)
+    keys = Keys()
+    keys.add(0, head, [*arrays, *uv.values()])
+    return keys.get()[0], me.normals_domain, tuple(sorted(need.items()))
+
+
 def signature(me, need, undeformed):
     """Tells an evaluated mesh from the one before: (key of all but the corner values, what these add up to). See source."""
     if not len(me.vertices): return b'', {}

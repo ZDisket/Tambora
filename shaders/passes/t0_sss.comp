@@ -11,14 +11,44 @@ vec3 perArea(float r, vec3 d) { return burleyDisk(r, d) / max(r, 1e-9); }
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy); if (px.x >= int(F.width) || px.y >= int(F.height)) return; uint i = px.y * F.width + px.x; T0Sss c = rec(px); if (c.inst == 0u || maxc(c.weight) <= 0.0) return;
     HitRec h = hitAt(pc.p[0], px); vec3 E = c.E, P = pixelToWorld(px, h.t), d = max(c.d, vec3(0)); float pw = viewDepth(px, h.t) * F.pixelSpread; if (F.cam.type == CAM_ORTHO) pw = F.pixelSpread;
-    if (maxc(d) * 3.0 > pw) { // mean radius of the profile above one pixel
-        vec3 T, B, sum = vec3(0), ws = vec3(0); basis(unpackN(c.N), T, B); float phase = fract(ign(vec2(px)) + 0.61803398875 * float(F.sampleIndex)); const uint n = 27u;
-        for (uint k = 0u; k < n; k++) { // every third sample follows the profile of one channel ; all channels use all samples
-            float dc = d[k % 3u]; if (dc <= 0.0) continue; float r = burleyRadius((float(k / 3u) + phase) / float(n / 3u)) * dc, a = 2.39996323 * float(k) + phase * TWO_PI; vec3 q = worldToPixel(P + (T * cos(a) + B * sin(a)) * r); ivec2 s = ivec2(floor(q.xy));
-            if (s.x < 0 || s.y < 0 || s.x >= int(F.width) || s.y >= int(F.height)) continue; T0Sss o = rec(s); if (o.inst != c.inst) continue;
-            float rr = s == px ? r : max(length(pixelToWorld(s, hitAt(pc.p[0], s).t) - P), 0.25 * pw); vec3 pa = perArea(r, d); float pdf = pa.x + pa.y + pa.z; vec3 w = perArea(rr, d) / max(pdf, 1e-20); sum += w * o.E; ws += w;
+    pw = max(abs(pw), 1e-10);
+    if (maxc(d) * 3.0 > 0.35 * pw) {
+        vec3 N = unpackN(c.N), T, B, sum = vec3(0), ws = vec3(0);
+        basis(N,T,B);
+        // Rotate in space and time. Invert the profile just once per stratum:
+        // the cubic x^3 + 3x = 4(1-u) has x = 2 sinh(asinh(2(1-u))/3).
+        float phase = fract(ign(vec2(px)) + 0.61803398875 * float(F.sampleIndex));
+        float shift = fract(u01(hash2(i, F.seed)) + 0.754877666 * float(F.sampleIndex));
+        const int strata = 12;
+        for (int k=0; k<strata; ++k) {
+            float u = (float(k) + shift) * (BURLEY_CDF / float(strata));
+            float radius = -3.0 * log(max(2.0*sinh(asinh(2.0*(1.0-u))/3.0),0.001));
+            for (int channel=0; channel<3; ++channel) {
+                if (d[channel] <= 0.0) continue;
+                float r = max(radius, 1e-6) * d[channel];
+                float a = float(k)*2.39996323 + (phase + float(channel)/3.0)*TWO_PI;
+                vec3 q = worldToPixel(P + (T*cos(a)+B*sin(a))*r);
+                if (!(q.z>0.0) || any(lessThan(q.xy,vec2(0))) || any(greaterThanEqual(q.xy,vec2(F.width,F.height)))) continue;
+                ivec2 samplePx = ivec2(q.xy);
+                T0Sss o = rec(samplePx);
+                if (c.inst != o.inst || c.pad != o.pad) continue;
+                vec3 delta = pixelToWorld(samplePx, hitAt(pc.p[0],samplePx).t) - P;
+                float dist = length(delta);
+                float rr = samplePx == px ? r : max(dist,0.25*pw);
+                // Suppress cross-fold bleeding and unrelated surfaces of a
+                // joined mesh. A smooth convex surface still shares light.
+                float plane = abs(dot(N,delta)) / max(dist,pw);
+                float accept = smoothstep(0.05,0.65,dot(N,unpackN(o.N))) *
+                               (1.0-smoothstep(0.38,0.85,plane));
+                vec3 pa = perArea(r,d);
+                float pdf = pa.x + pa.y + pa.z;
+                vec3 w = accept * perArea(rr,d) / max(pdf,1e-20);
+                sum += w * o.E;
+                ws += w;
+            }
         }
-        E = mix(c.E, sum / max(ws, vec3(1e-12)), greaterThan(ws, vec3(1e-9)));
+        vec3 filtered = mix(c.E,sum / max(ws,vec3(1e-12)),greaterThan(ws,vec3(1e-9)));
+        E = mix(c.E,filtered,smoothstep(vec3(0.35),vec3(1.5),3.0*d/pw));
     }
     vec3 L = c.weight * E; if (!finite3(L)) return; RwV4 C = RwV4(pc.p[1] + 16ul * i); C.v.rgb += L; filmLight(i, FS_DIFF_DIR, L);
 }

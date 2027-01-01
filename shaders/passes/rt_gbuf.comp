@@ -13,6 +13,7 @@ bool gMute = false; // the sharp ray and the surface have their samples: only th
 #define VM_AOV(hash, color, value) aovWrite(hash, color, value)
 void aovWrite(uint hash, vec3 c, float v);
 #include "lib/surface.glsl"
+#define TB_NPR_RAYS 1
 #include "lib/vm.glsl"
 #include "lib/lights.glsl"
 #include "lib/trace.glsl"

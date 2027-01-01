@@ -1,5 +1,8 @@
 #include "core/shaders.h"
 #include "renderer.h"
+#include "core/win_paths.h"
+#include <cstdio>
+#include "super_resolution.inl"
 #include "render/matgen.h"
 #include "shared/vm_ops.h"
 #include <chrono>
@@ -18,7 +21,7 @@ Renderer::~Renderer() { if (g_.lost) return;
     // a render of one frame (F12 at one sample, a still) counted but did not read the counts: read them now, for the next render of the scene
     if (rt_ && rt_->coming.valid()) rt_->coming.get(); // it uses a queue of the device
     if (matWant_) { vkDeviceWaitIdle(g_.dev); readCoverage(); }
-    release(); g_.destroy(used_); if (rt_) rt_->destroy(g_); if (atlasSlot_ != ~0u) g_.removeTexture(atlasSlot_, false); if (tintSlot_ != ~0u) g_.removeTexture(tintSlot_, false); g_.destroy(tint_); g_.destroy(atlas_); g_.destroy(lightBuf_); g_.destroy(camLights_); g_.destroy(bins_); g_.destroy(scatter_); for (auto& [n, m] : mats_) for (Buffer* b : {&m.lists, &m.tab, &m.bins}) g_.destroy(*b); for (Buffer& b : matOld_) g_.destroy(b); g_.destroy(frame_); g_.destroy(counters_); }
+    release(); g_.destroy(used_); if (rt_) rt_->destroy(g_); g_.destroy(lightBuf_); g_.destroy(camLights_); g_.destroy(bins_); g_.destroy(scatter_); for (auto& [n, m] : mats_) for (Buffer* b : {&m.lists, &m.tab, &m.bins}) g_.destroy(*b); for (Buffer& b : matOld_) g_.destroy(b); g_.destroy(frame_); g_.destroy(counters_); }
 std::vector<Buffer*> Renderer::pixelBuffers() { return {&film_, &wfilm_, &hits_, &paths_, &qA_, &qB_, &shadow_, &resolve_, &viewPack_, &viewSmall_, &sss_, &sssQ0_, &sssQ1_, &t0Sss_, &color_, &req_, &ao_, &color1_, &req1_, &hits1_, &catPaths_, &catHits_, &catQ_, &adapt_, &rest_, &qC_, &keys_, &stacks_, &stacksNee_, &kbuf_, &volHalf_}; }
 void Renderer::takeBuffers(Renderer& old) {
     if (&g_ != &old.g_ || g_.lost || !old.film_ || film_ || rt_ || old.lean_ || old.history_[0] || (old.rt_ && old.rt_->lw)) return;
@@ -29,7 +32,8 @@ void Renderer::takeBuffers(Renderer& old) {
     rt_ = std::move(old.rt_); if (rt_) rt_->forget();
 }
 void Renderer::release() {
-    freeShadows(); freeCamCull();
+    dropSR();
+    freeAtlas(); freeShadows(); freeCamCull();
     for (auto& b : history_) g_.destroy(b);
     for (auto* G : {&past_, &pastClean_}) for (auto& b : G->buf) g_.destroy(b); for (Buffer* b : {&poses_, &midTable_}) g_.destroy(*b);
     validHistory_ = filtered_ = past_.valid = pastClean_.valid = false;
@@ -235,6 +239,13 @@ void Renderer::holdDenoiser() {
 }
 Gpu::Exported& Renderer::images() { const VkDeviceSize k = (VkDeviceSize)w_ * h_ * 64; if (images_.b.buf && images_.b.size >= k) g_.exportAgain(images_); else { g_.destroy(images_); images_ = g_.exported(k, "denoiser images"); } return images_; }
 
+// The raster visibility pass writes hits directly. Panoramas use camera rays,
+// and extra data passes can require retained alpha paths.
+bool Renderer::rasterOnly() const {
+    return set_.tier == 0 && sc_.cam.type <= gpu::CAM_ORTHO && !sc_.hasMedia()
+        && !(set_.passMask & ~1u) && !set_.aovCount && !set_.lightGroupCount;
+}
+
 void Renderer::allocate() {
     const VkDeviceSize n = (VkDeviceSize)w_ * h_, slots = n * streams_; const bool rays = lean_; if (!rays) release(); // rays: the rest is still there, and with it the light of the frames before
     try {
@@ -244,10 +255,12 @@ void Renderer::allocate() {
             vis_ = g_.image(w_, h_, VK_FORMAT_R32G32_UINT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT, "visibility"); visSlot_ = g_.addStorageImage(vis_); depth_ = g_.image(w_, h_, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, "depth"); depthTex_ = g_.addTexture(depth_);
         }
         if (streams_ > 1) wfilm_ = g_.buffer(slots * 16 * stride_, "wavefront film");
-        hits_ = g_.buffer(slots * 20, "hits"); paths_ = g_.buffer(slots * 64, "paths"); qA_ = g_.buffer(slots * 4, "queue A"); qB_ = g_.buffer(slots * 4, "queue B"); shadow_ = g_.buffer(slots * (sc_.hasMedia() ? 160 : 80), "shadow requests"); if (sc_.hasMedia()) { stacks_ = g_.buffer(slots * 32, "media stacks"); stacksNee_ = g_.buffer(slots * 32, "media stacks at light samples"); } qC_ = g_.buffer(slots * 4, "sorted queue"); keys_ = g_.buffer(slots * 4, "sort keys"); lean_ = false;
+        hits_ = g_.buffer(slots * 20, "hits");
+        if (rasterOnly()) { lean_ = false; return; }
+        paths_ = g_.buffer(slots * 64, "paths"); qA_ = g_.buffer(slots * 4, "queue A"); qB_ = g_.buffer(slots * 4, "queue B"); shadow_ = g_.buffer(slots * (sc_.hasMedia() ? 160 : 80), "shadow requests"); if (sc_.hasMedia()) { stacks_ = g_.buffer(slots * 32, "media stacks"); stacksNee_ = g_.buffer(slots * 32, "media stacks at light samples"); } qC_ = g_.buffer(slots * 4, "sorted queue"); keys_ = g_.buffer(slots * 4, "sort keys"); lean_ = false;
     } catch (const Error& e) {
         release(); const std::string px = std::to_string(w_) + " x " + std::to_string(h_); w_ = h_ = 0; if (e.code != Err::OutOfMemory) throw;
-        char m[200]; std::snprintf(m, sizeof m, ". The picture of %s pixels needs %.0f MB of GPU memory: lower the resolution, switch off render passes or free memory", px.c_str(), n * (256.0 + 16.0 * (stride_ - 3)) / 1048576.0); throw Error(e.code, e.what() + std::string(m), e.need);
+        char m[200]; std::snprintf(m, sizeof m, ". The picture of %s pixels needs %.0f MB of GPU memory: lower the resolution, switch off render passes or free memory", px.c_str(), n * ((rasterOnly() ? 96.0 : 256.0) + 16.0 * (stride_ - 3)) / 1048576.0); throw Error(e.code, e.what() + std::string(m), e.need);
     } catch (...) { release(); w_ = h_ = 0; throw; }
 }
 
@@ -264,9 +277,39 @@ void Renderer::begin(const tbSettings& s) {
     if (s.width != set_.width || s.height != set_.height || s.tier != set_.tier) gr_.expectAnew((double)s.width * s.height);
     matNew_ = false; usedKnown_ = began_ = false; clean_.clear(); gr_.drop(); beside_.clear(); set_ = s; oidnFast_ = set_.denoiser == 11; if (oidnFast_) set_.denoiser = 10; steady_ = set_.denoiser == 12 && (set_.tier == 1 || set_.tier == 2) && !sc_.hasCatcher && sc_.cam.type <= gpu::CAM_ORTHO; if (set_.denoiser == 12) set_.denoiser = 8; if (!steady_) { film3_.reset(); for (Buffer* b : {&seen_[0], &seen_[1], &change_}) g_.destroy(*b); seenValid_ = false; } base_ = steady_ && set_.minSamples && set_.minSamples < set_.samples ? set_.minSamples : 0; if (!base_) seenValid_ = false; restart_ = midDone_ = false;
     gather_ = (set_.denoiser == 8 || set_.denoiser == 9) && set_.tier > 0 && !sc_.hasCatcher; gathered_ = false; if (set_.denoiser == 8 || set_.denoiser == 9) set_.denoiser -= 6; /* Open Image Denoise (9: fast), fed by gather() */ sc_.keepStrands = false; if (!gather_) { sc_.keepPoses = false; for (auto* G : {&past_, &pastClean_}) for (auto& b : G->buf) g_.destroy(b); for (Buffer* b : {&poses_, &midTable_}) g_.destroy(*b); past_.valid = pastClean_.valid = false; } if (!g_.caps.rayQuery && set_.tier > 0) { logf("no ray query support: falling back to the raster tier"); set_.tier = 0; }
-    sc_.fibreWidth = s.width; sc_.wantEmitters = set_.tier == 0 || ((set_.tier == 1 || set_.tier == 2) && !finalRender() && dims());
+    if (sr_.session && (sr_.w != s.width || sr_.h != s.height || sr_.W != s.outputWidth || sr_.H != s.outputHeight ||
+        sr_.mode != s.antialiasing || sr_.tier != set_.tier)) dropSR();
+    // Release incompatible histories before asking for the next frame's buffers.
+    const bool realtimeTier = set_.tier == 1 || set_.tier == 2;
+    const bool nextLive = realtimeTier && sc_.cam.type <= gpu::CAM_ORTHO && !finalRender();
+    if (rt_ && !realtimeTier) {
+        rt_->destroy(g_);
+        rt_.reset();
+    } else if (rt_ && rt_->live && !nextLive) {
+        if (s.width != w_ || s.height != h_) rt_->release(g_);
+        else rt_->releaseLive(g_);
+    } else if (rt_ && (s.width != w_ || s.height != h_)) {
+        auto denoiser = std::move(rt_->oidn);
+        auto starting = std::move(rt_->coming);
+        rt_->release(g_);
+        rt_->oidn = std::move(denoiser);
+        rt_->coming = std::move(starting);
+    }
+    sc_.incrementalEmitters = (s.flags & RTS_NO_WAIT) && !std::getenv("TAMBORA_FULL_EMITTERS");
+    sc_.fibreWidth = s.width; sc_.wantEmitters = set_.tier == 0 || (nextLive && dims());
+    if (!set_.shadows || (set_.tier != 0 && !nextLive) || s.width != w_ || s.height != h_) {
+        freeAtlas(); freeShadows();
+    }
     sc_.setGlassShadows(set_.tier > 0 ? s.glassShadows : 0); auto tb0 = std::chrono::steady_clock::now(); auto lapB = [&](const char* n) { const auto t = std::chrono::steady_clock::now(); sc_.host(n, std::chrono::duration<double, std::milli>(t - tb0).count()); tb0 = t; }; sc_.withShrink([&] { sc_.commit(luts_); tb0 = std::chrono::steady_clock::now(); sc_.buildTlas(0); }); lapB("begin: scene acceleration structure");
-    if (const bool live = (set_.tier == 1 || set_.tier == 2) && !finalRender(); live && dims() && !sc_.haveEmitters_) { sc_.wantEmitters = true; sc_.commit(luts_); } // smoke in real time is lit as in the raster tier, which wants the list of emissive objects
+    if (nextLive && dims() && !sc_.haveEmitters_) { sc_.wantEmitters = true; sc_.commit(luts_); } // smoke in real time is lit as in the raster tier, which wants the list of emissive objects
+    // Materials and volumes can change without a viewport resize.
+    if (set_.tier != 0 && !(nextLive && dims())) {
+        freeAtlas(); freeShadows(); g_.destroy(lightBuf_);
+    }
+    const bool layers = set_.tier == 0 && sc_.cam.type <= gpu::CAM_ORTHO;
+    if (set_.tier != 0) for (Buffer* b : {&color_, &req_, &ao_}) g_.destroy(*b);
+    if (!layers || !sc_.hasRefract) for (Buffer* b : {&color1_, &req1_, &hits1_}) g_.destroy(*b);
+    if (!layers || !sc_.hasSss || set_.subsurface) g_.destroy(t0Sss_);
     const uint32_t aovs = std::min(s.aovCount, 16u), dataBits = 1u << TB_PASS_DEPTH | 1u << TB_PASS_POSITION | 1u << TB_PASS_UV | 1u << TB_PASS_VECTOR | 1u << TB_PASS_OBJECT_INDEX | 1u << TB_PASS_MATERIAL_INDEX | 1u << TB_PASS_MIST, crypto = s.passMask >> TB_PASS_CRYPTO_OBJECT & 7;
     // The depth and index passes commonly enabled in Blender don't need the fifteen lighting slots.
     // Normal is accumulated by the light-pass branch of pt_shade, and AOVs use fixed offsets.
@@ -301,7 +344,7 @@ void Renderer::begin(const tbSettings& s) {
         streams = std::min({requested, s.samples, uint32_t(std::max<uint64_t>(room / bytes, 1))});
         if (s.noiseThreshold > 0 && s.samples >= 8 && !sc_.hasCatcher) streams = std::min(streams, 4u);
     }
-    if (const bool other = w_ != s.width || h_ != s.height || stride_ != stride || streams_ != streams || sc_.hasMedia() != (lean_ ? leanMedia_ : !!stacks_); lean_ || other) { if (other) lean_ = false;
+    if (const bool other = w_ != s.width || h_ != s.height || stride_ != stride || streams_ != streams || (!lean_ && rasterOnly() == bool(paths_)) || sc_.hasMedia() != (lean_ ? leanMedia_ : !!stacks_); lean_ || other) { if (other) lean_ = false;
         auto alloc = [&] { w_ = s.width; h_ = s.height; stride_ = stride; streams_ = streams; allocate(); };
         // Shrink the batch before considering a lower texture resolution.
         while (streams > 1) {
@@ -326,7 +369,7 @@ void Renderer::begin(const tbSettings& s) {
     while (f_.sampleBits < 16 && (1u << f_.sampleBits) < s.samples) f_.sampleBits++; beginAdaptive();
     f_.worldToCam = camInverse(sc_.cam.toWorld); f_.worldToCamPrev = camInverse(sc_.cam.toWorldPrev); f_.worldToCamNext = camInverse(sc_.cam.toWorldNext); lapB("begin: frame constants"); rtBegin(); camClusters(); lapB("begin: real-time set-up");
     if (std::getenv("TAMBORA_SHADER_LOG")) { auto show = [](const char* n, const std::vector<uint32_t>& v) { std::string t; for (uint32_t x : v) t += (t.empty() ? "" : ",") + std::to_string(x); logf("spec %s [%s]", n, t.c_str()); }; show("surfaces", vmSpec()); show("alpha", alphaSpec()); show("glass", sc_.spec(Scene::Runs::Glass)); show("media", volSpec()); show("displacement", sc_.spec(Scene::Runs::Displace)); }
-    { NoWait nw(*this); warm(); } lapB("begin: pipelines warmed"); began_ = true;
+    { NoWait nw(*this); warm(); } startSR(); lapB("begin: pipelines warmed"); began_ = true;
 }
 
 static double radicalInverse(uint32_t b, uint32_t i) { double f = 1, r = 0; while (i) { f /= b; r += f * (i % b); i /= b; } return r; }
@@ -336,6 +379,11 @@ void Renderer::setFrame(uint32_t i) {
     auto inv = [&](double u) { const double x = (.5 - std::sin(std::asin(std::clamp(1 - 2 * u, -1., 1.)) / 3)) * 32; /* inverse of e * e * (3 - 2 * e) */ const int k = std::min((int)x, 31); return f_.filterCdf[k] + (f_.filterCdf[k + 1] - f_.filterCdf[k]) * (x - k); };
     const double s0 = (set_.seed * 0.6180339887498949), s1 = (set_.seed * 0.7548776662466927); auto fr = [](double x) { return x - std::floor(x); };
     f_.jitter = {(float)inv(fr(radicalInverse(2, i + 1) + s0)), (float)inv(fr(radicalInverse(3, i + 1) + s1))}; f_.shutterTime = (f_.flags & FR_MOTION) ? (float)fr(radicalInverse(5, i + 1) + s0) : 0;
+    if (sr_.session && set_.tier == 0) {
+        // A group shares one subpixel location, but lights and shadow sampling continue to vary.
+        const uint32_t phase = 1 + i / srGroup();
+        f_.jitter = {float(radicalInverse(2,phase) - .5), float(radicalInverse(3,phase) - .5)};
+    }
     if (sc_.camMover) { f_.cam.toWorld = sc_.camMover->at(f_.shutterTime); f_.worldToCam = camInverse(f_.cam.toWorld); }
     if (set_.tier == 0) setupLights(i); g_.write(frame_, ring_ * kFrameStride, &f_, sizeof f_); if (sc_.hasCatcher && set_.tier > 0) { Frame c = f_; c.tlas = sc_.catcherTlasAddr; c.flags |= FR_CATCHER_PASS; g_.write(frame_, (kRing + ring_) * kFrameStride, &c, sizeof c); }
 }
@@ -449,6 +497,9 @@ uint32_t Renderer::samples_(uint32_t count) { usedKnown_ = false;
         if (set_.tier > 0 && !wholePaths() && gr_.queued()) gr_.execute(); // recorded, not yet run, and there is one set of constants: setFrame would give that frame those of the next
         setFrame(done_); if (f_.flags & FR_MOTION) sc_.buildTlas(f_.shutterTime); if (set_.tier == 0) tier0Sample(); else if (wholePaths()) pathTraceSample(n); else { rtSample(); if (f_.adapt && !base_ && gr_.queued()) gr_.execute(); /* the frame is kept and run again: the passes of adaptive() must not become part of it */ } done_ += n; pending += n; pixelSamples_ += n * activeParts_ / 2; const bool look = adaptive();
         if (streams_ > 1 || look || pending >= batch_) run(); else if (wholePaths()) ring_++; // the ray traced tiers have one set of constants, see Graph::chain
+        if (sr_.session && (rtLive() || !(done_ % srGroup()) || done_ >= set_.samples || (!sr_.valid && done_ == end))) {
+            run(); evalSR();
+        }
         if (look) adaptiveResult(); if (base_ && done_ == base_) { run(); more(); } else if (base_ && f_.adapt && done_ == 2 * base_ && done_ < set_.samples) { run(); enough(); }
     }
     run();

@@ -53,6 +53,20 @@ public:
     uint32_t materialsCompiled() const { return matUsed_; }
     float samplesPerPixel() const { return w_ && h_ ? float(pixelSamples_ / ((double)w_ * h_)) : 0; }
 private:
+    struct SR {
+        void* module = nullptr; void* session = nullptr;
+        uint32_t (*eval)(void*, VkCommandBuffer, const VkImage*, const VkImageView*, float, float, uint32_t) = nullptr;
+        void (*close)(void*) = nullptr;
+        uint32_t (*evalRR)(void*,VkCommandBuffer,const VkImage*,const VkImageView*,float,float,uint32_t,const float*,const float*) = nullptr;
+        float worldToView[16]{}, viewToClip[16]{};
+        Image image[5]; uint32_t slot[5] = {~0u,~0u,~0u,~0u,~0u};
+        uint32_t w = 0, h = 0, W = 0, H = 0, mode = 0, tier = 0;
+        bool valid = false, reset = true;
+    } sr_;
+    bool wantsSR() const { return set_.antialiasing >= 3 && set_.antialiasing <= 10; }
+    bool wantsRR() const { return set_.antialiasing >= 7 && set_.antialiasing <= 10; }
+    uint32_t srGroup() const { return (set_.samples - 1u) / 12u + 1u; }
+    void startSR(); void evalSR(); void dropSR();
     Gpu& g_; Graph& gr_; Scene& sc_; const Buffer& luts_;
     tbSettings set_{}; gpu::Frame f_{};
     uint32_t w_ = 0, h_ = 0, done_ = 0, stride_ = 0; bool began_ = false;
@@ -94,7 +108,7 @@ private:
     struct CamCull { Buffer chunks, slotBuf, boxes, seen, todo, seenList, todoList, tris, counts, first, list, cmds, hzb; struct Part { uint32_t draw, slot, slots; bool alpha; }; std::vector<Part> parts; uint32_t chunkCount = 0, slotCount = 0; uint64_t key = 0, uploaded = ~0ull; } cam_; // parts: what is drawn one after the other, slots == 0: a draw of the list as it is (strands)
     void camClusters(); void camVis(); void freeCamCull();
     void lightShapes();
-    void setupLights(uint32_t sample); void rasterShadows(); void glassTint(); void tier0Sample();
+    void freeAtlas(); bool rasterOnly() const; void setupLights(uint32_t sample); void rasterShadows(); void glassTint(); void tier0Sample();
     std::vector<gpu::ShadowTile> tiles_; uint64_t cullNote_ = ~0ull; // the shadow views of this frame, for culling
     std::vector<std::vector<Run>> tileRuns(const Scene::DrawList& l, bool nearClip, uint64_t* all = nullptr, uint64_t* kept = nullptr, const std::vector<uint8_t>* only = nullptr) const; // tier0.cpp
     Image atlas_, tint_; uint32_t tintSlot_ = ~0u, atlasSlot_ = ~0u, atlasSize_ = 0, tileRes_ = 0, tileGrid_ = 1, tileCount_ = 0; Buffer lightBuf_, camLights_, color_, req_, ao_, color1_, req1_, hits1_;

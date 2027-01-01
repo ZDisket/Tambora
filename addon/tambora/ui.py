@@ -1,5 +1,6 @@
 """Panels. Blender's and Cycles' own panels are reused wherever they edit data that Tambora reads."""
 import bpy
+from . import properties
 from bpy.types import Panel
 from .properties import KNOBS, auto_samples, shares_light, steady
 
@@ -77,7 +78,33 @@ class _Quality:
         fast = not p and t.tier == 'ACCUMULATE'  # the budget is about final renders of the path traced tier
         if fast: l.prop(t, 'budget'); fast = t.budget == 'FAST'
         if fast: l.prop(t, 'budget_noise')
-        if p and t.preview_tier in ('ULTRA', 'HYBRID', 'FULL'):
+        if p:
+            zh=bpy.app.translations.locale.startswith('zh') and context.preferences.view.use_translate_interface
+            l.prop(t,'preview_interpolation',text='播放时运动补偿插帧' if zh else 'Motion Interpolation')
+            if t.preview_interpolation:
+                l.label(text='仅不透明视口 · 可能延迟半帧' if zh else 'Opaque views · half-frame delay',icon='INFO')
+        if getattr(t,p+'tier') in ('RASTER','HYBRID','FULL','ULTRA'):
+            zh=bpy.app.translations.locale.startswith('zh') and context.preferences.view.use_translate_interface
+            l.prop(t,p+'dlss',text='NVIDIA DLSS')
+            if getattr(t,p+'dlss')!='OFF':
+                if context.scene.render.film_transparent:
+                    l.label(text='透明背景将使用原生分辨率' if zh else 'Transparent film uses native resolution',icon='INFO')
+                elif not properties.dlss_ready():
+                    l.label(text='未安装 DLSS 运行组件' if zh else 'DLSS provider not installed',icon='ERROR')
+                elif getattr(t,p+'dlss').startswith('RR_'):
+                    if getattr(t,p+'tier')=='RASTER':
+                        l.label(text='光栅档仅使用 DLSS 超分或 DLAA' if zh else 'Raster uses SR or DLAA only',icon='INFO')
+                    elif not p and getattr(getattr(context.scene.camera,'data',None),'dof',None) and context.scene.camera.data.dof.use_dof:
+                        l.label(text='相机景深启用时使用超分或 DLAA' if zh else 'Depth of field uses SR or DLAA',icon='INFO')
+                    elif not properties.rr_ready():
+                        l.label(text='缺少光线重建组件，使用超分或 DLAA' if zh else 'RR missing, using SR or DLAA',icon='ERROR')
+                    else:
+                        l.label(text='DLSS 光线重建接管降噪' if zh else 'DLSS Ray Reconstruction denoising',icon='INFO')
+                elif getattr(t,p+'tier')!='RASTER':
+                    l.label(text='使用实时降噪和 DLSS' if zh else 'Real-time denoising + DLSS',icon='INFO')
+                if not p:
+                    l.label(text='仅合成通道，不含运动模糊' if zh else 'Combined only, without motion blur')
+        if p and t.preview_tier in ('ULTRA', 'HYBRID', 'FULL') and t.preview_dlss=='OFF':
             l.prop(t, 'upscaling')
             if t.upscaling != 'OFF': l.prop(t, 'upscale_sharpness')
         l.prop(t, p + 'samples'); c = getattr(context.scene, 'cycles', None)
@@ -145,17 +172,62 @@ class TAMBORA_RENDER_PT_preview(_Base, Panel):
         if preview.last.get('frames'): c.operator('tambora.preview_play', icon='PLAY'); l.label(text=f'{preview.last["frames"]} frames in {preview.last["seconds"]:.0f} s')
 
 
+class TAMBORA_RENDER_PT_npr(_Base, Panel):
+    bl_label = 'NPR · Shader to RGB'
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw_header(self, context):
+        self.layout.prop(context.scene.tambora, 'npr_enabled', text='')
+
+    def draw(self, context):
+        l = self.setup()
+        t = context.scene.tambora
+        l.active = t.npr_enabled
+        zh = bpy.app.translations.locale.startswith('zh') and context.preferences.view.use_translate_interface
+        for key, label in (('npr_gain', '直射光强度'), ('npr_ambient', '环境补光'),
+                           ('npr_max_lights', '灯光数量上限'), ('npr_shadows', '阴影'),
+                           ('npr_shadow_samples', '光追阴影采样'), ('npr_transparent_shadows', '透明投影'),
+                           ('npr_sss_samples', '次表面散射采样'),
+                           ('npr_gi', '漫反射全局光照'), ('npr_gi_strength', '间接光强度'),
+                           ('npr_gi_samples', '全局光照采样'), ('npr_gi_bounces', '漫反射反弹次数')):
+            row = l.row()
+            if key == 'npr_shadow_samples': row.active = t.npr_shadows
+            if key == 'npr_sss_samples': row.active = t.npr_shadows and not t.fast_subsurface
+            if key == 'npr_transparent_shadows': row.active = t.npr_shadows or t.npr_gi
+            if key.startswith('npr_gi_'): row.active = t.npr_gi
+            if zh: row.prop(t, key, text=label)
+            else: row.prop(t, key)
+        if (t.npr_shadows or t.npr_gi) and 'RASTER' in (t.preview_tier, t.tier):
+            l.label(text='光栅透射需开启阴影图和灯光投影' if zh else 'Raster transmission needs shadow maps and lamp shadows', icon='INFO')
+            if t.npr_gi: l.label(text='节点内间接光仍需光追档' if zh else 'In-node GI requires ray tracing',icon='INFO')
+
+
+def _npr_add(self, context):
+    space = context.space_data
+    if (context.engine == ENGINE and getattr(space, 'tree_type', '') == 'ShaderNodeTree'
+            and getattr(space, 'shader_type', '') == 'OBJECT'):
+        op = self.layout.operator('node.add_node', text='Shader to RGB', icon='NODE')
+        op.type = 'ShaderNodeShaderToRGB'
+        op.use_transform = True
+
+
 class TAMBORA_RENDER_PT_advanced(_Base, Panel):
     bl_label = 'Advanced'; bl_options = {'DEFAULT_CLOSED'}
     def draw(self, context): l = self.setup(); l.prop(context.scene.tambora, 'show_path_tiers'); l.prop(context.scene.tambora, 'fast_meshes')
 
 
-classes = (TAMBORA_RENDER_PT_sampling, TAMBORA_RENDER_PT_viewport, TAMBORA_RENDER_PT_viewport_effects, TAMBORA_RENDER_PT_final, TAMBORA_RENDER_PT_final_effects, TAMBORA_RENDER_PT_preview, TAMBORA_RENDER_PT_paths, TAMBORA_RENDER_PT_performance, TAMBORA_RENDER_PT_advanced)
+classes = (TAMBORA_RENDER_PT_sampling, TAMBORA_RENDER_PT_viewport, TAMBORA_RENDER_PT_viewport_effects, TAMBORA_RENDER_PT_final, TAMBORA_RENDER_PT_final_effects, TAMBORA_RENDER_PT_preview, TAMBORA_RENDER_PT_paths, TAMBORA_RENDER_PT_performance, TAMBORA_RENDER_PT_npr, TAMBORA_RENDER_PT_advanced)
 
 def register():
     for c in classes: bpy.utils.register_class(c)
     add_compat()
+    from . import compat
+    compat.register_menus()
+    bpy.types.NODE_MT_category_shader_color.append(_npr_add)
 
 def unregister():
+    bpy.types.NODE_MT_category_shader_color.remove(_npr_add)
+    from . import compat
+    compat.unregister_menus()
     remove_compat()
     for c in reversed(classes): bpy.utils.unregister_class(c)

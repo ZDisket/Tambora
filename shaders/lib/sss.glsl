@@ -53,4 +53,17 @@ float sssEquivalent(uint method, float A) {
     const float y[21] = float[21](0.257, 0.394, 0.558, 0.818, 1.017, 1.245, 1.32, 0.315, 0.219, 0.150, 0.101, 0.072, 0.035, 0.037, 0.023, 0.031, 0.049, 0.066, 0.082, 0.106, 0.109);
     int o = int(method - 1u) * 7, i = 0; for (; i < 5 && A > x[i + 1]; i++) { } return mix(y[o + i], y[o + i + 1], saturate((A - x[i]) / (x[i + 1] - x[i])));
 }
+// Profile shared by raster diffusion and the local Shader to RGB estimate.
+vec3 sssProfile(uint method, vec3 radius, vec3 color) {
+    vec3 A = saturate3(color);
+    return max(radius, vec3(0)) * vec3(sssEquivalent(method, A.r),
+        sssEquivalent(method, A.g), sssEquivalent(method, A.b));
+}
+// Integrated normalized diffusion profile beyond the measured thickness.
+// Split between the two faces of a thin sheet to limit grazing glow.
+vec3 sssThrough(float thickness, vec3 d) {
+    vec3 q = exp(-max(thickness, 0.0) / (3.0 * max(d, vec3(1e-12))));
+    vec3 tail = saturate3((0.25 * q*q*q + 0.75 * q - (1.0 - BURLEY_CDF)) / BURLEY_CDF);
+    return mix(vec3(0), tail / (1.0 + tail), greaterThan(d, vec3(1e-10)));
+}
 #endif

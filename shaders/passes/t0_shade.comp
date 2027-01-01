@@ -2,8 +2,9 @@
 // VARIANT MEDIA -DMEDIA=1
 // Tier 0: shades one layer of the visibility buffer without rays. Deterministic per pixel: light positions and environment directions are
 // chosen per frame by the host, so accumulated frames converge to soft shadows without per-pixel noise.
-// p[0] hits ; p[1] colour out ; p[2] SsrReq out ; p[3] ambient occlusion ; p[4] T0Sss out (0: subsurface as diffuse) ; u[0] 0 front layer, 1 layer behind glass
+// p[0] hits ; p[1] colour out ; p[2] SsrReq out ; p[3] ambient occlusion ; p[4] T0Sss out (0: subsurface as diffuse) ; p[5] SSS mesh bounds ; u[0] 0 front layer, 1 layer behind glass
 #define VM_NO_RAYS 1
+#define TB_NPR_RASTER 1
 #include "lib/spec.glsl"
 #include "lib/surface.glsl"
 #include "lib/vm.glsl"
@@ -20,6 +21,48 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer T0Ref { T0Light l; };
 layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer ReqRef { SsrReq r; };
 layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer SssOut { T0Sss r; };
+
+// The first surface visible to the lamp and the visible receiver bound a
+// layer along the light ray. Reuse the depth atlas; no second depth image.
+// Reject missing texels and filter the transmission, not the raw depths.
+float sssExitLimit(ShadeData s, vec3 wi) {
+    uint64_t box = pc.p[5] + 32ul * uint64_t(s.mesh);
+    vec3 lo = V4(box).v.xyz, hi = V4(box+16ul).v.xyz;
+    vec3 localDir = xfVec(getInst(s.inst).toObject,wi);
+    vec3 edge = mix(lo,hi,greaterThan(localDir,vec3(0)));
+    vec3 travel = abs(edge - s.Pobj) / max(abs(localDir),vec3(1e-15));
+    travel = mix(travel,vec3(1e30),lessThan(abs(localDir),vec3(1e-15)));
+    return min(travel.x,min(travel.y,travel.z));
+}
+
+vec3 sssBacklight(T0Light light, vec3 P, vec3 d, float limit) {
+    for (uint i = 0u; i < light.tileCount; ++i) {
+        ShadowTile t = ShadowTileRef(F.shadowTiles + 96ul * (light.firstTile + i)).t;
+        vec3 local = xfPoint(t.view,P);
+        float depth = -local.z;
+        if (t.kind == 0u && depth <= t.nearZ) continue;
+        vec2 uv = local.xy * t.proj.xy * (0.5 / (t.kind == 0u ? depth : 1.0)) + 0.5;
+        float size = t.rect.x * float(textureSize(sampler2D(uTex[F.shadowAtlas], uSmp[1]),0).x);
+        if (any(lessThan(uv,vec2(1.0/size))) || any(greaterThan(uv,vec2(1.0-1.0/size)))) continue;
+        vec2 tex = uv * size - 0.5, f = fract(tex);
+        float rayScale = t.kind == 0u ? length(local) / depth : 1.0;
+        float guard = t.texelWorld * (t.kind == 0u ? depth : 1.0);
+        float cutoff = min(BURLEY_CUT * maxc(d),limit * 1.002 + 1.5 * guard);
+        vec3 tr = vec3(0);
+        for (int j=0; j<4; j++) {
+            vec2 xy = vec2(j & 1,j >> 1);
+            vec2 w = mix(1.0 - f,f,xy);
+            float front = tileDepth(t,tileFetch(t,(floor(tex)+xy+0.5)/size));
+            float path = (depth-front) * rayScale;
+            if (path > max(abs(depth)*2.5e-7,1e-7) && path < cutoff)
+                tr += (w.x*w.y) * sssThrough(path,d);
+        }
+        return tr;
+    }
+    return vec3(0);
+}
+
+#include "lib/npr_raster.glsl"
 
 // Closest point of the light to the reflection ray (Karis 2013). omega: solid angle of the light; Le: radiance towards P
 void representative(Light l, vec3 P, vec3 R, out vec3 wi, out float omega, out vec3 Le) {
@@ -51,6 +94,8 @@ void body(BSDF_REF Bsdf b) {
     if ((getMat(s.material).flags & MAT_HAS_ALPHA) != 0u) resolveAlpha(b); bsdfBlur(b, 1e-4);
     vec3 wo = -r.D, C = b.emission, Cd = vec3(0), Cs = vec3(0), Ci = vec3(0), Cg = vec3(0), albD = vec3(0), albS = vec3(0); vec4 ao = front && (F.t0Flags & 4u) != 0u ? V4(pc.p[3] + 16ul * i).v : vec4(s.N, 1); float phase = fract(ign(vec2(px)) + 0.61803398875 * float(F.sampleIndex)); bool pcss = (F.t0Flags & 2u) != 0u, envSampled = (F.t0Flags & 1u) != 0u; vec3 P0 = terminatorLift(s); if (isCurve(s)) { Mesh fm = getMesh(s.mesh); if (fm.curveTris < 12u) P0 -= s.N * (fibreAt(fm, s.prim, s.bary.x + s.bary.y, 0.0).r * lateralScale(getInst(s.inst), s.Nobj, s.Nobj)); } /* thin strands are flat in the shadow map, at the centre line */
     Groom groom = groomAt(s, b, wo);
+    vec3 profile = vec3(0);
+    if (screenSss && maxc(b.sssWeight) > 0.0) profile = sssProfile(b.sssMethod,b.sssRadius,b.sssAlbedo);
     // ---- lights ----
     for (uint k = 0u; k < F.t0LightCount; k++) {
         T0Light t = T0Ref(F.t0Lights + 64ul * k).l; vec3 wi; vec3 E; Light l; float d = 1e30; vec4 fac = vec4(1);
@@ -70,6 +115,19 @@ void body(BSDF_REF Bsdf b) {
             if (exact < 1.0) fs += g.weight * lobeEval(b, g, wo, wr, pdf) * Lr * om * lobeSr / (lobeSr + om) * fac.y * t.weight * (1.0 - exact); if (exact > 0.0) fs += g.weight * lobeEval(b, g, wo, wi, pdf) * E * fac.y * exact;
         }
         if (maxc(groom.R) > 0.0) { vec3 gl = E * fac.x * groomLight(groom, t.firstTile, t.tileCount, P0, phase); if (t.kind == 2u) Ci += gl; else Cd += gl; }
+        // Backlit thin geometry: project the actual surface point, without
+        // the front-light shadow offset that would erase small thicknesses.
+        if (t.tileCount > 0u && maxc(profile) > 0.0 && dot(s.Ng,wi) < 0.0 &&
+            dot(b.sssN,wi) < 0.0 && maxc(E) > 0.0 && fac.x > 0.0) {
+            vec3 tr = sssBacklight(t,s.P,profile,sssExitLimit(s,wi));
+            if (maxc(tr) > 0.0) {
+                tr *= glassLookup(t.firstTile,t.tileCount,s.P,s.Ng,wi,phase,0.0);
+#ifdef MEDIA
+                if (F.volumeCount > 0u) tr *= volShadow(s.P,wi,d,phase,12u);
+#endif
+                Es += E * tr * (-dot(b.sssN,wi) * INV_PI * fac.x);
+            }
+        }
         if (maxc(fd + fs + es) <= 0.0) continue; if (caught && (t.kind != 3u || (t.pad & 1u) != 0u)) Cu += fd + fs; vec3 sh = vec3(1); if (t.tileCount > 0u) { sh = vec3(shadowLookup(t.firstTile, t.tileCount, P0, s.Ng, wi, phase, pcss ? t.size : 0.0)); if (maxc(sh) > 0.0) sh *= glassLookup(t.firstTile, t.tileCount, P0, s.Ng, wi, phase, pcss ? t.size : 0.0); }
 #ifdef MEDIA
         if (F.volumeCount > 0u && maxc(sh) > 0.0 && (t.kind >= 2u || (l.flags & LIGHT_CAST_SHADOW) != 0u)) sh *= volShadow(P0, wi, d, fract(phase + 0.7548776662 * float(k)), 12u);
@@ -87,7 +145,7 @@ void body(BSDF_REF Bsdf b) {
         } else { vec3 A = g.weight * lobeAlbedo(g, wo); albD += A; if (!envSampled) { vec3 n = lobeFamily(g.type) >= LT_HAIR ? s.N /* g.N is the tangent here */ : (g.type & LF_T) != 0u && (g.type & LF_R) == 0u ? -g.N : g.N; vec3 m = min(b.lobes[j].weight, vec3(1)); Cu += A * envDiffuse(n); Ci += A * envDiffuse(n) * max(vec3(occ), ((2.0404 * m - 0.3324) * occ + (-4.7951 * m + 0.6417)) * occ * occ + (2.7552 * m + 0.6903) * occ); } } // multi-bounce AO fit, Jimenez 2016
     }
     if (maxc(b.sssWeight) > 0.0) { albD += b.sssWeight; vec3 e = envSampled ? vec3(0) : envDiffuse(b.sssN) * occ; if (!screenSss) { Ci += b.sssWeight * e; if (!envSampled) Cu += b.sssWeight * envDiffuse(b.sssN); } else {
-        T0Sss o; o.E = Es + e; if (!finite3(o.E)) o.E = vec3(0); o.inst = h.inst + 1u; o.weight = b.sssWeight; o.N = packN(b.sssN); o.pad = 0.0; vec3 A = b.sssAlbedo; o.d = b.sssRadius * vec3(sssEquivalent(b.sssMethod, A.x), sssEquivalent(b.sssMethod, A.y), sssEquivalent(b.sssMethod, A.z)); SssOut(pc.p[4] + 48ul * i).r = o; } }
+        T0Sss o; o.E = Es + e; if (!finite3(o.E)) o.E = vec3(0); o.inst = h.inst + 1u; o.weight = b.sssWeight; o.N = packN(b.sssN); o.pad = float(s.material); o.d = profile; SssOut(pc.p[4] + 48ul * i).r = o; } }
     if (maxc(b.transparent) > 0.0) { q.Tw += b.transparent; if (lum(b.transparent) > 0.5 * lum(q.Tw)) { q.Td = packN(r.D); q.trough = 0.0; } }
     if (getInst(s.inst).lightTriBase != NONE && (getMat(s.material).flags & MAT_NO_LIGHT_SAMPLING) == 0u) q.emit = b.emission;
     Cg -= bestE; C += Cd + Cs + Ci + Cg; q.z = viewDepth(px, h.t); float alpha = 1.0 - clamp(b.holdout, 0.0, 1.0);

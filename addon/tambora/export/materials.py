@@ -32,6 +32,7 @@ class Compiled:
             if v is None: v = g(names[0])
             pc[key] = NONE if v is None else int(v)
         self.pc = pc; self.flags = int(g('flags', default=0)); self.max_lobes = int(g('maxLobes', 'max_lobes', default=1)); self.ior = float(g('ior', default=1.45)); self.registers = int(g('registers', default=0)); self.families = int(g('families', default=0)); self.opcodes = int(g('opcodes', default=0))
+        self.npr_key = g('npr_key')
         self.objects = list(g('objects', default=())); self.warnings = list(g('warnings', default=()))
         self.attributes = [(a, 0) if isinstance(a, str) else tuple(a[:2]) for a in g('attributes', default=())] + [(a, 0) for a in g('volume_attributes', default=()) if a]; self.emission = g('emission'); self.animated = bool(g('time_dependent', default=False)); self.particles = bool(g('particles', default=False))
 
@@ -56,6 +57,14 @@ class Entry:
 class MaterialStore:
     def __init__(self, ctx, images, warn): self.ctx, self.images, self.warn, self.entries, self.dirty, self.frame, self.compiled, self.uploads, self.fresh = ctx, images, warn, {}, set(), 0, 0, 0, set(); self.kept, self.keys = {}, None  # kept: programs of the last still
 
+    npr = None
+
+    def set_npr(self, state):
+        if state != self.npr:
+            self.npr = state
+            self.dirty.update(k for k, e in self.entries.items()
+                              if e.prog.npr_key is not None and e.prog.npr_key != state)
+
     def key(self, block, kind='material'): return kind, uid(block) if block is not None else 0
 
     def begin(self, frame, scene=None, track=False):
@@ -70,6 +79,7 @@ class MaterialStore:
         """The entry whose program is what compiling would give now, or None."""
         o = e if e is not None else self.kept.get(k)
         if key is None or o is None or o.key != key or o.frame != self.frame and (o.prog.animated or any(i[1] for i in o.images)): return None
+        if o.prog.npr_key is not None and o.prog.npr_key != self.npr: return None
         now = self._pixels(o.images); return o if None not in now and now == o.pixels else None
 
     def invalidate(self, uids=None, scene=False):
@@ -118,7 +128,14 @@ class MaterialStore:
             fl = IMG_SRGB * (refs[0].srgb and refs[0].is_float) | IMG_PREMUL * refs[0].premultiplied | IMG_OPAQUE * all(not r.has_alpha for r in refs); return (refs[0].id if tiles == [0] else [(t, r.id) for t, r in zip(tiles, refs)]), fl
 
         key = self.keys.get(block) if self.keys is not None and block is not None else None; old = self._known(k, e, key)
-        try: prog = old.prog if old is not None else Compiled({'material': vm.compile_material, 'world': vm.compile_world, 'light': vm.compile_light}[kind](block, image_slot=slot, scene=self.scene))
+        try:
+            if old is not None:
+                prog = old.prog
+            elif kind == 'material':
+                prog = Compiled(vm.compile_material(block, image_slot=slot, scene=self.scene, npr=self.npr))
+            else:
+                fn = {'world': vm.compile_world, 'light': vm.compile_light}[kind]
+                prog = Compiled(fn(block, image_slot=slot, scene=self.scene))
         except Exception as ex:
             if block is None: raise
             import traceback; traceback.print_exc()

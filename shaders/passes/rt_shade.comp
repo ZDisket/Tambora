@@ -7,6 +7,7 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "lib/spec.glsl"
 #include "lib/surface.glsl"
+#define TB_NPR_RAYS 1
 #include "lib/vm.glsl"
 #include "lib/lights.glsl"
 #include "lib/trace.glsl"

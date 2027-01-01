@@ -151,7 +151,10 @@ uint32_t Renderer::prepareView(const tbSettings& s) {
     // unrelated shadow, fibre and other variants for offline preparation too.
     auto jobs = wanted(P);
     if (sc_.pendingWorldProgram()) jobs.push_back(PipeDesc::compute("bake_world.comp", P.vm));
-    if (flags & gpu::MAT_EMISSIVE) jobs.push_back(PipeDesc::compute("emissive.comp", P.vm));
+    if (flags & gpu::MAT_EMISSIVE) {
+        jobs.push_back(PipeDesc::compute("emissive.comp", P.vm));
+        jobs.push_back(PipeDesc::compute("emissive.comp:LANES", P.vm));
+    }
     if (lamps || (P.emit && sc_.lights.empty())) jobs.push_back(PipeDesc::compute("lamp_gain.comp", P.vm)); // lamps come after the materials in a first render
     if (sc_.pendingDisplacement()) jobs.push_back(PipeDesc::compute("displace.comp", P.disp));
     if (P.media) jobs.push_back(PipeDesc::compute("vol_bounds.comp", P.vol));

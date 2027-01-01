@@ -1,5 +1,6 @@
 // Tier 0: shadow atlas, per-frame light list, screen-space passes. No ray tracing.
 #include "renderer.h"
+#include "shared/vm_ops.h"
 #include <algorithm>
 #include <cmath>
 #include <chrono>
@@ -17,8 +18,24 @@ void frameOf(D3 n, D3& t, D3& b) { t = norm(std::fabs(n.z) < 0.9 ? cross({0, 0, 
 Affine viewOf(D3 eye, D3 fwd, D3 up) { const D3 z = fwd * -1, x = norm(cross(up, z)), y = cross(z, x); auto row = [&](D3 r) { return vec4{(float)r.x, (float)r.y, (float)r.z, (float)-dot(r, eye)}; }; return {row(x), row(y), row(z)}; }
 double fr(double x) { return x - std::floor(x); }
 double vdc(uint32_t b, uint32_t i) { double f = 1, r = 0; while (i) { f /= b; r += f * (i % b); i /= b; } return r; }
-const double PI = 3.14159265358979; const uint32_t kLampTiles = 24; // lamp tiles per sample after the first one
+const double PI = 3.14159265358979; constexpr uint32_t kShadowTileCapacity = 64;
+constexpr VkDeviceSize kSssBoundsOffset = kShadowTileCapacity * (sizeof(ShadowTile) + sizeof(Light)) + 65536 * sizeof(T0Light);
+// Scene::specOf packs opcode masks after the first five specialization constants.
+// The NPR node uses mesh bounds but does not request the 48-byte/pixel SSS surface.
+bool nprSss(const std::vector<uint32_t>& spec) {
+    constexpr size_t word = 5 + OP_NPR_SSS / 32;
+    return spec.size() > word && (spec[word] & (1u << (OP_NPR_SSS & 31u)));
+}
+const uint32_t kLampTiles = 24; // lamp tiles per sample after the first one
 } // namespace
+
+void Renderer::freeAtlas() {
+    if (atlasSlot_ != ~0u) g_.removeTexture(atlasSlot_, false);
+    if (tintSlot_ != ~0u) g_.removeTexture(tintSlot_, false);
+    atlasSlot_ = tintSlot_ = ~0u;
+    g_.destroy(tint_); g_.destroy(atlas_); g_.destroy(hzb_);
+    atlasSize_ = tileCount_ = 0;
+}
 
 // Chooses this frame's light positions, sun directions and environment directions and lays out their shadow tiles.
 void Renderer::setupLights(uint32_t sample) {
@@ -27,7 +44,7 @@ void Renderer::setupLights(uint32_t sample) {
     const uint32_t N = std::clamp(set_.samples, 1u, 4096u); if (order_.size() != N || orderSeed_ != set_.seed) { order_.resize(N); std::iota(order_.begin(), order_.end(), 0u); std::shuffle(order_.begin(), order_.end(), std::mt19937(0x9e3779b9u ^ set_.seed)); orderSeed_ = set_.seed; }
     auto ord = [&](uint32_t k) { return k < N ? order_[k] : k; }; const uint32_t q = ord(sample);
     const bool accumulate = set_.samples >= 8, shadows = (set_.shadows == ~0u ? 1u : set_.shadows) != 0; const double ss = fr(set_.seed * 0.6180339887498949);
-    std::vector<T0Light> list; std::vector<ShadowTile> tiles; const uint32_t maxTiles = 64, envCount = accumulate && !sc_.envPx.empty() && (sc_.envAvg[0] + sc_.envAvg[1] + sc_.envAvg[2]) > 0 && shadows ? 4u : 0u;
+    std::vector<T0Light> list; std::vector<ShadowTile> tiles; const uint32_t maxTiles = kShadowTileCapacity, envCount = accumulate && !sc_.envPx.empty() && (sc_.envAvg[0] + sc_.envAvg[1] + sc_.envAvg[2]) > 0 && shadows ? 4u : 0u;
     const D3 lo = {sc_.lo[0], sc_.lo[1], sc_.lo[2]}, hi = {sc_.hi[0], sc_.hi[1], sc_.hi[2]}, mid = (lo + hi) * 0.5; const double R = std::max(len(hi - lo) * 0.5, 1e-3);
     auto tile = [&](const Affine& v, double sx, double sy, double n, double f, uint32_t kind) { ShadowTile t{}; t.view = v; t.proj = {(float)sx, (float)sy, 0, 0}; t.nearZ = (float)n; t.farZ = (float)f; t.kind = kind; tiles.push_back(t); };
     // camera frustum slices for directional lights
@@ -85,13 +102,87 @@ void Renderer::setupLights(uint32_t sample) {
         const double s0 = std::sin(PI * ((double)iy / H - 0.5)), s1 = std::sin(PI * ((iy + 1.0) / H - 0.5)), s = s0 + (s1 - s0) * fy, ph = -2 * PI * ((ix + fx) / W - 0.5), c = std::sqrt(std::max(0.0, 1 - s * s)), om = 2 * PI / W * (s1 - s0), g = om / p / envCount;
         const vec4& e = sc_.envPx[i]; T0Light t{}; t.kind = 2; t.weight = 1; t.q = f3({c * std::cos(ph), c * std::sin(ph), s}); t.E = {float(e.x * g), float(e.y * g), float(e.z * g)}; t.firstTile = (uint32_t)tiles.size(); directional(d3(t.q), {0.2, 1.0}, fr(vdc(5, n) + ss), fr(vdc(7, n) + ss)); t.tileCount = (uint32_t)tiles.size() - t.firstTile; list.push_back(t);
     }
-    // atlas layout
-    uint32_t grid = 1; while (grid * grid < tiles.size()) grid++; const uint32_t size = tiles.empty() ? 0 : grid <= 4 ? 4096u : grid * 1024u;
-    if (size > atlasSize_) { if (atlasSlot_ != ~0u) { g_.removeTexture(atlasSlot_, false); atlasSlot_ = ~0u; } g_.destroy(atlas_); atlasSize_ = 0; atlas_ = g_.image(size, size, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, "shadow atlas"); atlasSlot_ = g_.addTexture(atlas_); atlasSize_ = size; }
-    const bool tint = size && sc_.hasRefract && !(f_.flags & FR_GLASS_OPAQUE); const uint32_t ts = std::min(atlasSize_, 4096u); if (tint && tint_.w != ts) { if (tintSlot_ != ~0u) { g_.removeTexture(tintSlot_, false); tintSlot_ = ~0u; } g_.destroy(tint_); tint_ = g_.image(ts, ts, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, "glass shadow tint"); tintSlot_ = g_.addTexture(tint_); }
-    f_.glassAtlas = tint ? tintSlot_ + 1 : 0; tileRes_ = tiles.empty() ? 0 : size / grid; /* not the atlas size: results must not depend on earlier renders */ tileGrid_ = grid;
+    // Plan the atlas together with its optional colour layer, depth pyramid
+    // and the screen buffers that tier0Sample still has to allocate. Keep all
+    // light samples and shadow tiles even on the smallest allocation.
+    uint32_t grid = 1;
+    while (grid * grid < tiles.size()) ++grid;
+    const uint32_t requested = tiles.empty() ? 0 : std::max(4u, grid) * 1024u;
+    // Live volumetric lighting samples depth alone. Only t0_shade reads tint.
+    const bool tint = !set_.tier && requested && sc_.hasRefract && !(f_.flags & FR_GLASS_OPAQUE);
+    const bool viewport = (set_.flags & RTS_NO_WAIT) != 0;
+    uint32_t size = viewport ? std::min(requested, 4096u) : requested;
+    if (!requested && !done_ && atlasSize_) { freeAtlas(); freeShadows(); }
+    if (requested && (!done_ || !atlasSize_ || tint != bool(tint_))) {
+        const uint64_t n = uint64_t(w_) * h_;
+        uint64_t pending = 12ull << 20; // light list, draws, staging and alignment
+        if (viewport && !viewSmall_) pending += n * 8;
+        if (!viewport && !stage_.size) pending += n * 16;
+        if (!set_.tier) {
+            pending += n * ((!color_ ? 16 : 0) + (!req_ ? 64 : 0) + (!ao_ ? 16 : 0));
+            if (sc_.hasRefract && sc_.cam.type <= CAM_ORTHO)
+                pending += n * ((!color1_ ? 16 : 0) + (!req1_ ? 64 : 0) + (!hits1_ ? 20 : 0));
+            if (sc_.hasSss && !set_.subsurface && sc_.cam.type <= CAM_ORTHO && !t0Sss_) pending += n * 48;
+        }
+        const uint64_t room = g_.headroom() + 4ull * atlasSize_ * atlasSize_
+                            + 8ull * tint_.w * tint_.h + hzb_.size;
+        auto cost = [&](uint64_t side) {
+            const uint64_t ts = tint ? std::min<uint64_t>(side, 4096) : 0;
+            return pending + side * side * 13 / 3 + ts * ts * 8;
+        };
+        while (size > 512 && cost(size) > room) size = std::max(512u, size / 2);
+        if (size != atlasSize_ || tint != bool(tint_)) {
+            if (gr_.queued()) gr_.execute();
+            freeAtlas();
+            for (;;) {
+                try {
+                    atlas_ = g_.image(size, size, VK_FORMAT_D32_SFLOAT,
+                        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, "shadow atlas");
+                    atlasSlot_ = g_.addTexture(atlas_);
+                    if (tint) {
+                        const uint32_t ts = std::min(size, 4096u);
+                        tint_ = g_.image(ts, ts, VK_FORMAT_R16G16B16A16_SFLOAT,
+                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, "glass shadow tint");
+                        tintSlot_ = g_.addTexture(tint_);
+                    }
+                    atlasSize_ = size;
+                    break;
+                } catch (const Error& e) {
+                    freeAtlas();
+                    if (e.code != Err::OutOfMemory || size <= 512) throw;
+                    size = std::max(512u, size / 2);
+                }
+            }
+            if (size != requested) logf("shadow atlas: %u -> %u, %u tiles, %s", requested,
+                size, (unsigned)tiles.size(), viewport ? "viewport" : "limited memory");
+        }
+    }
+    f_.glassAtlas = tint ? tintSlot_ + 1 : 0;
+    tileRes_ = std::min(size, atlasSize_) / grid;
+    tileGrid_ = grid;
     for (size_t i = 0; i < tiles.size(); i++) { auto& t = tiles[i]; const float s = (float)tileRes_ / atlasSize_; t.rect = {s, s, (i % grid) * s, (uint32_t)(i / grid) * s}; t.texelWorld = 2 / (t.proj.x * tileRes_); }
-    tileCount_ = (uint32_t)tiles.size(); tiles_ = tiles; if (!lightBuf_) lightBuf_ = g_.buffer(maxTiles * sizeof(ShadowTile) + 65536 * sizeof(T0Light) + maxTiles * sizeof(Light), "tier 0 lights", Mem::Upload); if (list.size() > 65536) list.resize(65536);
+    tileCount_ = (uint32_t)tiles.size(); tiles_ = tiles;
+    // Reuse the mapped light upload. Two float4s per mesh bound the travel
+    // distance of backlight, so an external blocker cannot act as an exit.
+    const bool boundSss = set_.tier == 0 && !set_.subsurface && sc_.cam.type <= CAM_ORTHO && (sc_.hasSss || nprSss(vmSpec()));
+    const size_t count = boundSss ? sc_.meshes.size() : 0;
+    const VkDeviceSize bytes = kSssBoundsOffset + count * 2 * sizeof(vec4);
+    const bool resized = lightBuf_.size < bytes || (!count && lightBuf_.size > bytes + (1u << 20));
+    if (resized) {
+        g_.destroy(lightBuf_);
+        lightBuf_ = g_.buffer(bytes, "tier 0 lights", Mem::Upload);
+    }
+    if (count && (!done_ || resized)) {
+        std::vector<vec4> boxes(count * 2);
+        for (size_t k = 0; k < count; ++k) {
+            const auto& mesh = sc_.meshes[k];
+            if (!mesh.alive) continue;
+            boxes[k*2] = {mesh.lo[0], mesh.lo[1], mesh.lo[2], 0};
+            boxes[k*2+1] = {mesh.hi[0], mesh.hi[1], mesh.hi[2], 0};
+        }
+        g_.write(lightBuf_, kSssBoundsOffset, boxes.data(), boxes.size() * sizeof(vec4));
+    }
+    if (list.size() > 65536) list.resize(65536);
     if (!tiles.empty()) g_.write(lightBuf_, 0, tiles.data(), tiles.size() * sizeof(ShadowTile)); if (!list.empty()) g_.write(lightBuf_, maxTiles * sizeof(ShadowTile), list.data(), list.size() * sizeof(T0Light));
     if (proxies.size() > maxTiles) throw Error(Err::Generic, "too many light proxies"); const VkDeviceSize po = maxTiles * sizeof(ShadowTile) + 65536 * sizeof(T0Light); if (!proxies.empty()) g_.write(lightBuf_, po, proxies.data(), proxies.size() * sizeof(Light)); f_.t0Proxies = lightBuf_.addr + po;
     f_.shadowTiles = lightBuf_.addr; f_.t0Lights = lightBuf_.addr + maxTiles * sizeof(ShadowTile); f_.t0LightCount = (uint32_t)list.size(); f_.shadowAtlas = atlasSlot_ == ~0u ? 0 : atlasSlot_; f_.shadowCount = tileCount_; f_.t0Samples = std::max(set_.samples, 1u);
@@ -173,7 +264,11 @@ void Renderer::tier0Sample() {
     const bool sss = sc_.hasSss && !set_.subsurface && sc_.cam.type <= CAM_ORTHO; if (sss) need(t0Sss_, n * 48, "tier 0 subsurface");
     Push pu{};
     auto layer = [&](const Buffer& hits, const Buffer& col, const Buffer& rq, uint32_t k) {
-        Push ps{}; ps.p[0] = hits.addr; ps.p[1] = col.addr; ps.p[2] = rq.addr; ps.p[3] = ao_.addr; ps.u[0] = k; std::vector<Graph::Ref> u = {R(hits, Use::CompR), R(col, Use::CompW), R(rq, Use::CompW), R(film_, Use::CompRW), R(ao_, Use::CompR)}; if (tileCount_) u.push_back(Graph::r(atlas_, Use::CompR)); if (f_.glassAtlas) u.push_back(Graph::r(tint_, Use::CompR)); if (sss && !k) { ps.p[4] = t0Sss_.addr; u.push_back(R(t0Sss_, Use::CompW)); } full(k ? "shade behind glass" : "shade", sc_.hasMedia() ? "t0_shade.comp:MEDIA" : "t0_shade.comp", ps, u, sp);
+        Push ps{}; ps.p[0] = hits.addr; ps.p[1] = col.addr; ps.p[2] = rq.addr; ps.p[3] = ao_.addr; ps.u[0] = k; std::vector<Graph::Ref> u = {R(hits, Use::CompR), R(col, Use::CompW), R(rq, Use::CompW), R(film_, Use::CompRW), R(ao_, Use::CompR)}; if (tileCount_) u.push_back(Graph::r(atlas_, Use::CompR)); if (f_.glassAtlas) u.push_back(Graph::r(tint_, Use::CompR));
+        if (sss && !k) { ps.p[4] = t0Sss_.addr; u.push_back(R(t0Sss_, Use::CompW)); }
+        if (!set_.subsurface && sc_.cam.type <= CAM_ORTHO && (sss || nprSss(sp)))
+            ps.p[5] = lightBuf_.addr + kSssBoundsOffset;
+        full(k ? "shade behind glass" : "shade", sc_.hasMedia() ? "t0_shade.comp:MEDIA" : "t0_shade.comp", ps, u, sp);
     };
     if (sc_.cam.type <= CAM_ORTHO) {
         if (back) { rasterVis(Scene::ListBack); Push pr{}; pr.p[0] = hits1_.addr; pr.u[0] = visSlot_; full("visibility resolve", "vis_resolve.comp", pr, {Graph::r(vis_, Use::CompR), R(hits1_, Use::CompW)}); }
@@ -188,6 +283,11 @@ void Renderer::tier0Sample() {
     if (back) layer(hits1_, color1_, req1_, 1);
     if ((f_.t0Flags & 4) || (f_.filmPasses & 2)) { Push pa{}; pa.p[0] = hits_.addr; pa.p[1] = ao_.addr; full("ambient occlusion", "t0_ao.comp", pa, {R(hits_, Use::CompR), R(ao_, Use::CompW)}); }
     dataPasses(); if (sc_.hasMedia()) tier0Volumes(); layer(hits_, color_, req_, 0); if (sss) { Push ps{}; ps.p[0] = hits_.addr; ps.p[1] = color_.addr; ps.p[2] = t0Sss_.addr; full("screen-space subsurface", "t0_sss.comp", ps, {R(hits_, Use::CompR), R(color_, Use::CompRW), R(t0Sss_, Use::CompR), R(film_, Use::CompRW)}); }
-    Push pc{}; pc.p[0] = hits_.addr; pc.p[1] = color_.addr; pc.p[2] = req_.addr; std::vector<Graph::Ref> u = {R(hits_, Use::CompR), R(color_, Use::CompR), R(req_, Use::CompR), R(film_, Use::CompRW)}; if (back) { pc.p[3] = hits1_.addr; pc.p[4] = color1_.addr; pc.p[5] = req1_.addr; for (auto* b : {&hits1_, &color1_, &req1_}) u.push_back(R(*b, Use::CompR)); } if (sc_.hasMedia()) { pc.p[6] = volHalf_.addr; u.push_back(R(volHalf_, Use::CompR)); } full("screen-space rays", sc_.hasMedia() ? "t0_composite.comp:MEDIA" : "t0_composite.comp", pc, u);
+    Push pc{}; pc.p[0] = hits_.addr; pc.p[1] = color_.addr; pc.p[2] = req_.addr; std::vector<Graph::Ref> u = {R(hits_, Use::CompR), R(color_, Use::CompR), R(req_, Use::CompR), R(film_, Use::CompRW)}; if (back) { pc.p[3] = hits1_.addr; pc.p[4] = color1_.addr; pc.p[5] = req1_.addr; for (auto* b : {&hits1_, &color1_, &req1_}) u.push_back(R(*b, Use::CompR)); } if (sc_.hasMedia()) { pc.p[6] = volHalf_.addr; u.push_back(R(volHalf_, Use::CompR)); }
+    if (sr_.session) {
+        pc.u[4] = 1 + f_.sampleIndex % srGroup();
+        for (uint32_t j=0; j<3; ++j) { pc.u[j]=sr_.slot[j]; u.push_back(Graph::r(sr_.image[j],Use::CompRW)); }
+    }
+    full("screen-space rays", sc_.hasMedia() ? "t0_composite.comp:MEDIA" : "t0_composite.comp", pc, u);
 }
 } // namespace tb

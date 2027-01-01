@@ -184,7 +184,7 @@ typedef struct {
     uint32_t direct;       /* 0 all lights loop 1 RIS 2 ReSTIR DI */
     uint32_t denoiser;     /* 0 none 1 temporal (tiers 1, 2: real time) 2 OIDN 3 OIDN fast 4 NRD RELAX 5 NRD REBLUR 6 built-in temporal 7 temporal path reconstruction (tier 3, consecutive frameIndex values and resetHistory on cuts) 8, 9 OIDN, OIDN fast over the light of several frames (animations of few samples per frame: resetHistory on cuts, another seed per frame) 10 OIDN 3 (tiers 1, 2: real time), which also does the antialiasing and, with antialiasing 2, the upscaling; without it 5. 11 the same with rounded arithmetic, a little faster (for the 3D view). 12 (tiers 1, 2: animations of few samples per frame, as 8) OIDN 3 over the picture of all samples of a frame, which it cleans with the help of the frames before; without it, with a shadow catcher or a panorama 8. With minSamples between 0 and `samples`: every pixel takes minSamples, and up to `samples` where that is not enough: where a surface was not in view in the frame before, or the light changed ; all of them take `samples` with resetHistory 1. Tier default: 2 for tier 3, 5 for real time, none for tier 0. OIDN runs in tbRenderEnd and changes TB_PASS_COMBINED only:
                               the light passes stay as rendered and add up to TB_PASS_NOISY, as in Cycles. Without the library the picture stays noisy and tbGetNotes says so. */
-    uint32_t antialiasing; /* 0 none 1 TAA 2 AMD FSR 3.1: real time (tiers 1 and 2) only. Renders width x height; tbReadView hands out outputWidth x outputHeight, up to 3 times as wide. Passes stay at width x height, without antialiasing */
+    uint32_t antialiasing; /* 3/4/5/6 optional DLSS Quality/Balanced/Performance/DLAA, opaque Combined view only. 7/8/9/10 same scales with DLSS Ray Reconstruction on live tiers 1 and 2. 0 none 1 TAA 2 AMD FSR 3.1: real time (tiers 1 and 2) only. Renders width x height; tbReadView hands out outputWidth x outputHeight, up to 3 times as wide. Passes stay at width x height, without antialiasing */
     uint32_t maxBounces, diffuseBounces, glossyBounces, transmissionBounces, transparentBounces, volumeBounces;
     uint32_t flags;        /* gpu::FR_* bits that the host controls, plus ReSTIR options (direct=2): bit 26 compatible neighbors, bit 27 duplication maps */
     float clampDirect, clampIndirect, filterGlossy, textureLodBias, filterWidth, shutterPosition, shutter, exposure;
@@ -209,7 +209,7 @@ typedef struct {
                                      there. The film is complete after tbRenderEnd */
     float samplesOverMean; /* end rendering at the first adaptive check when active pixels have taken this many times the mean sample count.
                               0 disables this limit */
-    uint32_t outputWidth, outputHeight; /* antialiasing 2 only: size of the finished picture, at least width x height */
+    uint32_t outputWidth, outputHeight; /* antialiasing 2 to 10: size of the finished picture, at least width x height */
     float upscaleSharpness; /* antialiasing 2 only: 0 none to 1 strongest */
 } tbSettings;
 /* passes, also bit numbers in passMask */

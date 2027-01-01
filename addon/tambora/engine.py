@@ -3,7 +3,7 @@ import contextlib, math, os, queue, sys, threading, time, traceback, weakref
 from concurrent.futures import ThreadPoolExecutor, wait
 import numpy as np
 import bpy
-from . import binding as B, context, hostmem, passes, preview, properties, sequence, viewport
+from . import binding as B, context, hostmem, passes, playback, preview, properties, sequence, viewport
 from .export import Exporter, camera, dna, geometry, images
 from .util import NONE, Warnings, get
 
@@ -84,15 +84,26 @@ class Box:
     """Owns the session of an engine. Blender removes the engine while Python may still refer to it (a kept traceback does): its attributes cannot be read any more then, and a __del__ on it would lose the device."""
     session = role = reading = None  # reading: the scene is on its way into the session of a 3D view (Exporter.steps)
 
-    def __init__(self): self.busy = threading.Lock()
+    def __init__(self):
+        self.busy = threading.Lock()
+        self.pump = playback.Pump()
 
     def stop(self):
         r, self.reading = self.reading, None
         if r is not None: r.close()  # waits for its threads
 
     def release(self, keep=True):
+        failure = self.pump.close()  # Do not recycle a context with a command buffer in flight.
         self.stop(); s, self.session = self.session, None
-        if s is not None: context.release(self.role, s, keep and not s.broken)
+        if s is None: return
+        if failure is not None:
+            keep = False
+            s.failed(failure)
+        keep = keep and not s.broken and not s.gone
+        # Park the device and its compiled pipelines, never a closed viewport's
+        # full scene, shadow maps, render targets or temporal history.
+        if keep and self.role == 'view': keep = s.forget()
+        context.release(self.role, s, keep)
 
 
 def messages(new, notes):
@@ -149,6 +160,19 @@ class TamboraRender(bpy.types.RenderEngine):
         finally: box.busy.release()
 
     def _render(self, dg):
+        self._allow_sr=True
+        self._sr_active=False
+        try:
+            return self._try_render(dg)
+        except B.TamboraError as e:
+            if not self._sr_active or e.code==3 or ('DLSS' not in str(e) and e.code!=2): raise
+            self._allow_sr=False
+            self._sr_active=False
+            self._release(keep=False)
+            self.report({'WARNING'},f'DLSS disabled for this render ({e}). Retrying at native resolution.')
+            return self._try_render(dg)
+
+    def _try_render(self, dg):
         try: return self._render_layer(dg)
         except Stopped: return self._stopped(dg)
         except (B.TamboraError, TightMemory) as e:
@@ -193,9 +217,21 @@ class TamboraRender(bpy.types.RenderEngine):
         if reuse: hostmem.keep()
         ex.use_lights = ex.use_world = True; ex.hair_shape = hair_shape(scene); ex.use_sums = keep_session; ex.track = reuse; ex.still = not keep_session; ex.fast_meshes = scene.tambora.fast_meshes and not icon
         ex.traced = scene.tambora.tier in ('ACCUMULATE', 'PATH_PREVIEW') and not icon and not fast
+        sr='OFF' if (icon or fast or not self._allow_sr) else scene.tambora.dlss
+        sr=properties.resolve_dlss(sr,scene.tambora.tier if s.ctx.ray_query else 'RASTER',get(cam.data,'dof.use_dof',False))
+        if sr!='OFF':
+            why=properties.dlss_problem(scene,s.ctx,w,h,cam.data.type in ('PERSP','ORTHO'))
+            if not why and (len(plan)!=1 or scene.tambora.tier not in ('RASTER','HYBRID','FULL','ULTRA') or
+                    motion is not None or r.use_multiview or any(o.type in properties.SHOWN and o.is_shadow_catcher for o in dg.objects)):
+                why='requires a single Combined pass in Raster, Speed or Quality without motion blur or shadow catchers'
+            if why:
+                self.report({'WARNING'},'DLSS skipped, using native resolution: '+why)
+                sr='OFF'
+        self._sr_active=sr!='OFF'
         def quick(dof): return properties.build_preview(scene, layer, w, h, dof=dof, steps=preview.STEPS, oidn3=s.ctx.oidn3, upscaling=s.ctx.ray_query and cam.data.type in ('PERSP', 'ORTHO'))
         def film(**k):
             q = properties.build(scene, layer, w, h, pass_mask=passes.mask(plan), aovs=passes.aovs(layer), light_groups=len(layer.lightgroups), crypto_levels=passes.crypto_levels(layer), motion=motion is not None, **k)
+            if sr!='OFF': properties.apply_dlss(q,sr)
             if q.denoiser == 12: properties.film_denoiser(q, scene.tambora, s.ctx.oidn3 and s.ctx.ray_query and cam.data.type in ('PERSP', 'ORTHO') and not any(o.is_shadow_catcher and o.type in properties.SHOWN for o in dg.objects))
             return q
         def early():  # the materials are known, the geometry is still to come: its export hides much of the compile time
@@ -235,7 +271,7 @@ class TamboraRender(bpy.types.RenderEngine):
         if live and motion is not None and self.is_animation: ex.warn.add('Motion blur is not rendered by the real-time denoisers')
         # History goes from frame to frame of one render job, whether or not Blender keeps the engine between them (Persistent Data): the session is the same.
         # It ends with the job, at a cut (another camera, or one that jumps), at a jump in time, and with another size, tier or denoiser.
-        now = key, w, h, st.tier, st.denoiser, cam.original.session_uid, job[0], scene.frame_current; old = s.frame; s.frame = now if live or reconstruct or gather else None
+        now = key, w, h, st.tier, st.denoiser, sr, cam.original.session_uid, job[0], scene.frame_current; old = s.frame; s.frame = now if live or reconstruct or gather else None
         if (live or reconstruct or gather) and self.is_animation and old and old[:-1] == now[:-1] and old[-1] == now[-1] - scene.frame_step and not jumped(seen, ex.view): st.resetHistory = 2 if fast else 0  # every frame builds on the one before
         elif live and st.denoiser: st.samples = max(st.samples, settle)  # no history yet: let it settle first
         elif gather: st.samples = max(st.samples, properties.GAME_SAMPLES)  # nothing to build on: as many samples as a single picture
@@ -258,6 +294,7 @@ class TamboraRender(bpy.types.RenderEngine):
             self.update_stats('', f'Tambora | {scene.name}, {layer.name} | Sample {done}/{st.samples} | Remaining {clock(per * (st.samples - done))} | VRAM {i.vramUsed / 2 ** 30:.2f} GB')
         t2 = time.perf_counter()
         if direct and done: ended = 0. if cancelled else self._write_video(s, dg)
+        elif sr!="OFF" and done: ended = self._write_view(s, dg, w, h, full)
         elif fast and done: ended = self._write_view(s, dg, w, h, full); preview.job.frames += not cancelled
         elif done or not cancelled: ended = self._write(s, ex, dg, plan, w, h, full, overlap)
         else: s.ctx.end(); ended = time.perf_counter() - t2
@@ -265,6 +302,8 @@ class TamboraRender(bpy.types.RenderEngine):
         for l in s.ctx.notes(): ex.warn.note(l)
         if not icon: self._warnings(ex.warn)
         i = s.ctx.info(); spp = getattr(i, 'samplesPerPixel', 0) or done; self.stats = dict(stats, sync_seconds=t1 - t0, render_seconds=t2 - t1, write_seconds=t3 - t2, samples=done, samples_per_pixel=spp, cancelled=cancelled, vram_used=i.vramUsed, vram_peak=i.vramPeak, reset_history=st.resetHistory, denoiser=st.denoiser)
+        self.stats.update(dlss=sr,input_size=(st.width,st.height),output_size=(w,h))
+        if sr!='OFF' and done: print(f'Tambora: DLSS {sr} evaluated {st.width}x{st.height} -> {w}x{h}',flush=True)
         took = f'{done} samples' if spp > done - .5 else f'{spp:.0f} samples per pixel on average, {done} at most'  # adaptive sampling: pixels stop one by one
         if not icon:
             self.update_stats('', f'Tambora | {took} | Sync {t1 - t0:.2f} s, render {t2 - t1:.2f} s | VRAM {i.vramUsed / 2 ** 30:.2f} GB, peak {i.vramPeak / 2 ** 30:.2f} GB')
@@ -346,17 +385,51 @@ class TamboraRender(bpy.types.RenderEngine):
         if self.heard.get(g) == n and dna.pending(depsgraph): self.late = True; return  # another shading, of which Blender tells before it brings its scene up to date (view3d_main_region_listener): what was deleted is still in there. It calls again when that is done
         self.heard[g] = n; self.late = False
         try:
-            s = self._open('view', depsgraph.scene); ex = s.exporter; first = self.view_state is None; vs = self.view_state = self.view_state or ViewState(); sh = context.space_data.shading
-            rendered = sh.type == 'RENDERED'; ex.use_lights = sh.use_scene_lights_render if rendered else sh.use_scene_lights; ex.use_sums = False; ex.hair_shape = hair_shape(depsgraph.scene)
-            updated = None if first else Exporter.changes(depsgraph); warn = Warnings(); options = (ex.use_lights, ex.hair_shape)
-            if options != vs.options: updated = None; vs.options = options
-            if not first and not len(depsgraph.updates) and updated is not None and self.error is None: return  # resize or redraw only
-            if self.box.reading is not None: self.box.stop(); vs.stopped += 1  # what the rest of it would look at is gone. What it has read stays
-            full = updated is None or ex.partial is not None; vs.graph = depsgraph.as_pointer(); vs.note = full, rendered and not sh.use_scene_world_render, depsgraph.scene.tambora.preview_tier != 'RASTER'; me = weakref.ref(self)
-            self.box.reading = ex.steps(depsgraph, lambda: camera.viewport(vs.context, depsgraph, warn), updated=updated, v3d=context.space_data, progress=lambda f, t: me().update_stats('Tambora', f'{t} ({f:.0%})'))
-            self._read(context, SLICE if full and vs.stopped < 8 else None)  # an edit is read in one go: while one drags something or plays an animation, the next would come before the end of it
+            vs = self.view_state
+            if vs and (self.box.pump.future is not None or vs.queued is not None):
+                # No scene writes while the worker owns this context, even for a completed
+                # job whose host readback is still awaiting presentation. Retain IDs only.
+                if vs.queued is None: vs.queued = set()
+                if vs.graph != g: vs.options = None
+                vs.queued.update(Exporter.changes(depsgraph))
+            elif self._sync_view(context, depsgraph) is False:
+                return  # resize/redraw only, avoid scheduling another idle redraw
         except Exception as e: self._view_fail(e)
         self.tag_redraw()
+
+    def _sync_view(self, context, depsgraph, queued=None):
+        scene = depsgraph.scene
+        t = scene.tambora
+        if self.session and self.session.options != (t.force_no_rt, t.validation):
+            self._release(keep=False)
+            self.view_state = None
+        s = self._open('view', scene); ex = s.exporter; first = self.view_state is None
+        vs = self.view_state = self.view_state or ViewState(); sh = context.space_data.shading
+        rendered = sh.type == 'RENDERED'
+        ex.use_lights = sh.use_scene_lights_render if rendered else sh.use_scene_lights
+        ex.use_sums = False; ex.hair_shape = hair_shape(scene)
+        warn = Warnings(); options = (ex.use_lights, ex.hair_shape)
+        graph = depsgraph.as_pointer()
+        current = (scene.frame_current, scene.frame_subframe)
+        if first or graph != vs.graph or options != vs.options:
+            updated = None
+        elif queued is not None:
+            updated = queued
+        elif current == vs.synced and not len(depsgraph.updates) and self.error is None:
+            return False
+        else:
+            updated = Exporter.changes(depsgraph)
+        vs.options, vs.synced, vs.graph = options, current, graph
+        if self.box.reading is not None: self.box.stop(); vs.stopped += 1
+        full = updated is None or ex.partial is not None
+        vs.note = full, rendered and not sh.use_scene_world_render, t.preview_tier != 'RASTER'
+        me = weakref.ref(self)
+        # Avoid per-object progress redraws while Blender is advancing the timeline.
+        def progress(f, title):
+            if full: me().update_stats('Tambora', f'{title} ({f:.0%})')
+        self.box.reading = ex.steps(depsgraph, lambda: camera.viewport(vs.context, depsgraph, warn),
+                                    updated=updated, v3d=context.space_data, progress=progress)
+        self._read(context, SLICE if full and vs.stopped < 8 else None)
 
     def _read(self, context, seconds=None):
         """Goes on reading the scene for a 3D view, for so long or to the end. -> True when all of it is read"""
@@ -370,7 +443,10 @@ class TamboraRender(bpy.types.RenderEngine):
         self.box.reading = None; s = self.session; ex = s.exporter; full, studio, rays = vs.note
         if studio: ex.warn.add('Studio lights are not supported in the viewport: the scene world is used')
         if rays and not s.ctx.ray_query: ex.warn.add(NO_RT)
-        self._warnings(ex.warn); vs.dirty |= ex.touched; vs.stopped = 0; self.error = None; last_view.clear(); last_view.update(ex.stats, full=full); return True
+        self._warnings(ex.warn); vs.dirty |= ex.touched; vs.stopped = 0; self.error = None
+        last_view.clear(); last_view.update(ex.stats, full=full)
+        if self.box.pump.pool is not None: self._view_stats(vs)
+        return True
 
     def _view_fail(self, e):
         """Show the problem once, then draw nothing until the next scene change ; after a lost card until Blender makes a new engine for the view, when its shading is switched."""
@@ -387,10 +463,50 @@ class TamboraRender(bpy.types.RenderEngine):
 
     def _view_draw(self, context, dg):
         s, ex, vs, scene = self.session, self.session.exporter, self.view_state, dg.scene; region = context.region; px = max(int(self.get_preview_pixel_size(scene)), 1); warn = Warnings(); view = camera.viewport(context, dg, warn)
+        from . import interpolate
+        playing = bool(context.screen and context.screen.is_animation_playing)
+        interpolation = playing and scene.tambora.preview_interpolation
+        restored=interpolate.tick(vs, interpolation)
         x0, y0, x1, y1 = self._border(context, scene, view, region.width, region.height)
         if x1 <= x0 or y1 <= y0: return
-        if (self.late or self.box.reading is not None) and dna.pending(dg): self._draw(scene, x0, y0, x1 - x0, y1 - y0); self.tag_redraw(); return  # see view_update
+        pump = self.box.pump
+        if pump.future is not None:
+            # Show the real frame once before a new midpoint overwrites it.
+            if interpolation and restored and pump.future.done():
+                self._draw(scene, x0, y0, x1 - x0, y1 - y0)
+                self.tag_redraw()
+                return
+            if not pump.future.done():
+                self._draw(scene, x0, y0, x1 - x0, y1 - y0)
+                self._poll(vs, .005)
+                return
+            frame, failure = pump.take()
+            try:
+                if failure is not None: raise failure
+                if vs.graph == dg.as_pointer():
+                    picture = interpolate.deliver(self, vs, vs.screen, frame, *frame.shown, frame.number, interpolation)
+                    self._present(vs, frame, picture)
+                else:
+                    vs.options, vs.queued = None, set()
+            except B.TamboraError as e:
+                self._retry_view(vs, frame, e)
+                self._draw(scene, x0, y0, x1 - x0, y1 - y0)
+                return
+        if not playing: pump.stop()
+        if (self.late or self.box.reading is not None or vs.queued is not None) and dna.pending(dg): self._draw(scene, x0, y0, x1 - x0, y1 - y0); self.tag_redraw(); return  # see view_update
         if self.late: self.box.stop(); vs.options = None; return self.view_update(context, dg)  # that call did not come
+        if vs.queued is not None:
+            queued, vs.queued = vs.queued, None
+            self._sync_view(context, dg, queued)
+            if vs is not self.view_state:
+                self.tag_redraw()
+                return
+        elif vs.synced != (scene.frame_current, scene.frame_subframe):
+            # Some time changes trigger a redraw without a view_update callback.
+            self._sync_view(context, dg)
+            if vs is not self.view_state:
+                self.tag_redraw()
+                return
         if self.box.reading is not None and dg.as_pointer() != vs.graph: self.box.stop(); vs.options = None; return self.view_update(context, dg)  # another scene or view layer, and Blender did not say so
         if self.box.reading is not None and not self._read(context, SLICE): self._draw(scene, x0, y0, x1 - x0, y1 - y0); self.tag_redraw(); return
         w, h = max((x1 - x0) // px, 1), max((y1 - y0) // px, 1)
@@ -399,21 +515,44 @@ class TamboraRender(bpy.types.RenderEngine):
             if view.type == camera.EQUIRECT: view.pano = camera.sub_rect(view.pano, b)
         pose = bytes(view.desc())
         st = properties.build(scene, dg.view_layer_eval, w, h, viewport=True, dof=view.radius > 0); plain = s.ctx.ray_query and view.type in (camera.PERSP, camera.ORTHO); properties.view_denoiser(st, s.ctx.oidn3, plain)
+        if not s.ctx.ray_query: st.tier = 0
         live = st.denoiser == 7 or (st.tier in (1, 2) and st.denoiser not in (0, 2, 3))
         moved = pose != vs.pose
-        # A temporal history must stay at the same resolution across camera moves.
-        scale = vs.pace.scale(moved or vs.dirty, st.tier, scene.tambora.use_adaptive_resolution and not live)
-        w, h = st.width, st.height = max(round(w * scale), 1), max(round(h * scale), 1)
+        sr=scene.tambora.preview_dlss
+        sr=properties.resolve_dlss(sr,scene.tambora.preview_tier if s.ctx.ray_query else 'RASTER',st.hasDof)
+        if sr!='OFF' and (st.tier>2 or properties.dlss_problem(scene,s.ctx,w,h,view.type in (camera.PERSP,camera.ORTHO))):
+            sr='OFF'
+        # Re-creating a DLSS session costs much more than an ordinary frame.
+        scale = vs.pace.scale(moved or vs.dirty, st.tier, scene.tambora.use_adaptive_resolution and not live and sr=='OFF')
+        budget_key = w, h, st.tier, st.denoiser, view.type, sr
+        if vs.budget_key != budget_key:
+            vs.budget_key, vs.limit_scale, vs.retries = budget_key, 1., 0
+            vs.sr_failed=False
+        effective = min(scale, vs.limit_scale)
+        w, h = st.width, st.height = max(round(w * effective), 1), max(round(h * effective), 1)
         shown = w, h  # the finished picture; with upscaling w and h become the size that is rendered
-        if live and st.tier in (1, 2) and plain and properties.upscale(scene.tambora, st): w, h = st.width, st.height
+        if sr!='OFF' and not vs.sr_failed and min(w,h)>=128:
+            properties.apply_dlss(st,sr); w,h=st.width,st.height
+            live=st.tier in (1,2)
+        elif live and st.tier in (1, 2) and plain and properties.upscale(scene.tambora, st): w, h = st.width, st.height
         setup = bytes(st)
         if vs.starting and s.ctx.info().starting != 1: vs.starting = False; vs.reset = True  # the denoiser is ready: a new picture with it
-        if moved: ex.move_camera(view)
-        elif not vs.dirty and 0 < vs.done < vs.samples: ex.settle()
         vs.reset |= setup != vs.setup or vs.dirty
+        if playing and not (moved or vs.reset) and vs.presented_frame == scene.frame_current:
+            # A redraw of this same animation frame (overlays, timer, etc.) must not
+            # trigger another render, update the history or occupy the next time slot.
+            self._draw(scene, x0, y0, x1 - x0, y1 - y0)
+            self._poll(vs, .05)
+            return
+        if moved:
+            # The sync already uploaded an animated camera with its previous transform.
+            # Re-uploading it against itself here would erase the motion vectors.
+            if pose != bytes(ex.view.desc()): ex.move_camera(view)
+            else: ex.camera_moved = True
+        elif not vs.dirty and 0 < vs.done < vs.samples: ex.settle()
         if moved or vs.reset:
             vs.done = 0
-            vs.samples = min(st.samples, LIVE_FRAMES * (2 if st.antialiasing == 2 else 1)) if live else st.samples  # upscaled edges take longer to settle
+            vs.samples = min(st.samples, LIVE_FRAMES * (2 if st.antialiasing >= 2 else 1)) if live else st.samples  # upscaled edges take longer to settle
             vs.start = time.perf_counter()
         vs.pose, vs.setup, vs.dirty = pose, setup, False
         def wait(left):
@@ -432,56 +571,113 @@ class TamboraRender(bpy.types.RenderEngine):
                 same = vs.size == (w, h)
                 grown = vs.size is not None and vs.size[0] < w
                 if vs.size and not same: vs.cost *= w * h / (vs.size[0] * vs.size[1])
+                cut = False
                 if live or not before:
                     if live:
                         st.samples = 1
                         if st.denoiser == NONE: st.denoiser = 1
                     # The real-time tiers keep history across object moves. Path Preview resets after scene changes.
-                    st.resetHistory = int(fresh or (vs.reset and (not live or st.denoiser == 7)))
+                    # Keep valid motion across ordinary playback. A loop, camera cut
+                    # or large seek must not blend the incoming frame with stale lighting.
+                    cut = (vs.presented_frame is not None and
+                           (abs(scene.frame_current - vs.presented_frame) > 3 * max(1, scene.frame_step)
+                            or (moved and jumped(vs.last_view, view))))
+                    st.resetHistory = int(fresh or cut or (vs.reset and (not live or st.denoiser == 7)))
                     st.frameIndex = vs.frame
                     if not live or st.denoiser == 7: st.seed = (st.seed + vs.frame * 7919) & 0xffffffff
                     vs.frame += 1
                     if hasattr(B.lib(), 'tbShadersStop'): st.flags |= properties.RTS_NO_WAIT
-                    s.ctx.begin(st)
                     vs.reset = False
                 fill = .03 if vs.pace.resting else .012
                 if not before: fill = .06 if grown else 0.
-                n = 1 if live else max(1, min(int(fill / max(vs.cost, 1e-4)), vs.samples - before))
-                t1 = time.perf_counter()
-                got = s.ctx.samples(n)
-                s.ctx.end()
-                vs.cost = (time.perf_counter() - t1) / n
-                vs.done = before + 1 if live else max(got, before + n) if got > before else vs.samples
-                vs.size = w, h
-                picture = vs.screen.fetch(s.ctx, *shown, keep=keep_picture)
-                if keep_picture: vs.picture = picture
-                i = s.ctx.info(); vs.starting = i.starting > 0
-                self.update_memory_stats(memory_used=i.vramUsed / 2 ** 20, memory_peak=i.vramPeak / 2 ** 20)
-                if same and n == 1: vs.pace.took(time.perf_counter() - t, scale)
-                self.update_stats('', f'Tambora | Sample {min(vs.done, vs.samples)}/{vs.samples} | {vs.cost * 1000:.1f} ms | VRAM {i.vramUsed / 2 ** 30:.2f} GB')
+                n = 1 if live or playing else max(1, min(int(fill / max(vs.cost, 1e-4)), vs.samples - before))
+                frame = playback.Frame(scene.frame_current, st, sr, shown, live, scale, effective, same, before, n)
+                frame.cut = fresh or cut
+                vs.last_view = view
+                if playing:
+                    pump.submit(frame, s.ctx)
+                else:
+                    if live or not before: s.ctx.begin(st)
+                    t1 = time.perf_counter()
+                    frame.got = s.ctx.samples(n)
+                    s.ctx.end()
+                    frame.cost = (time.perf_counter() - t1) / n
+                    picture = vs.screen.fetch(s.ctx, *shown, keep=keep_picture)
+                    frame.info = s.ctx.info()
+                    frame.elapsed = time.perf_counter() - t
+                    self._present(vs, frame, picture)
         except B.TamboraError as e:
-            if e.code != 7: raise
-            vs.reset, vs.done, vs.shape = True, 0, None; return wait('a few')  # a program that prepare_view did not foresee: it is being compiled, and the picture before stays
-        # A depsgraph sync can invalidate the published statistics even when
-        # the completed picture is still valid (for example after F12).
-        last_view.update(image=vs.picture, size=vs.size, done=vs.done, samples=vs.samples)
+            self._retry_view(vs, frame, e)
+            self._draw(scene, x0, y0, x1 - x0, y1 - y0)
+            return
+        if pump.future is None: self._view_stats(vs)
         self._draw(scene, x0, y0, x1 - x0, y1 - y0)
-        if vs.done < vs.samples or scale < 1: self.tag_redraw()
+        if playing: self._poll(vs, min(.012, max(.004, vs.cost * .9)))
+        elif vs.done < vs.samples or scale < vs.limit_scale: self.tag_redraw()
         elif vs.starting: self._poll(vs)
 
-    def _poll(self, vs):
+    def _present(self, vs, frame, picture):
+        st = frame.settings
+        w, h = vs.size = st.width, st.height
+        vs.presented_frame = frame.number
+        vs.presented_count += 1
+        vs.output_size = frame.shown
+        vs.dlss = frame.mode if st.antialiasing >= 3 else 'OFF'
+        vs.cost = frame.cost
+        before, n, got = frame.before, frame.count, frame.got
+        vs.done = before + 1 if frame.live else max(got, before + n) if got > before else vs.samples
+        if keep_picture: vs.picture = picture
+        i = frame.info; vs.starting = i.starting > 0
+        self.update_memory_stats(memory_used=i.vramUsed / 2 ** 20, memory_peak=i.vramPeak / 2 ** 20)
+        if frame.same and n == 1 and frame.effective == frame.scale: vs.pace.took(frame.elapsed, frame.scale)
+        shown = frame.shown
+        reduced = f' | VRAM limit: preview {shown[0]} x {shown[1]}' if vs.retries else ''
+        if st.antialiasing >= 3: reduced += f' | DLSS {frame.mode} {w}x{h} → {shown[0]}x{shown[1]}'
+        elif vs.sr_failed: reduced += ' | DLSS unavailable'
+        self.update_stats('', f'Tambora | Sample {min(vs.done, vs.samples)}/{vs.samples} | {vs.cost * 1000:.1f} ms | VRAM {i.vramUsed / 2 ** 30:.2f} GB{reduced}')
+        self._view_stats(vs)
+
+    @staticmethod
+    def _view_stats(vs):
+        last_view.update(image=vs.picture, size=vs.size, done=vs.done, samples=vs.samples,
+                         memory_retries=vs.retries, dlss=vs.dlss, output_size=vs.output_size,
+                         presented_frame=vs.presented_frame, presented_count=vs.presented_count)
+
+    def _retry_view(self, vs, frame, e):
+        st = frame.settings
+        if st.antialiasing >= 3 and e.code != 3 and ('DLSS' in str(e) or e.code == 2):
+            vs.sr_failed = True
+            print(f'Tambora: DLSS disabled for this view ({e})', flush=True)
+        elif (e.code == 2 and 'out of gpu memory' in str(e).lower()
+                and vs.retries < 4 and max(st.width, st.height) > 192):
+            if vs.retries == 0: _drop_idle_views()
+            vs.limit_scale = frame.effective * .70
+            vs.retries += 1
+            print(f'Tambora: retry {vs.retries}/4, preview ceiling {vs.limit_scale:.0%} ({e})', flush=True)
+        elif e.code == 7:
+            self.update_stats('Tambora', 'Compiling GPU programs')
+        else:
+            raise e
+        vs.reset, vs.starting, vs.done, vs.shape, vs.setup = True, False, 0, None, None
+        if e.code == 7: self._poll(vs)
+        else: self.tag_redraw()
+
+    def _poll(self, vs, delay=.03):
         """Draws again in a moment, without keeping Blender busy."""
         if vs.polling: return
         owner = weakref.ref(self)
         def poll():
-            vs.polling = False
             obj = owner()
             try:
-                if obj and obj.view_state is vs: obj.tag_redraw()
+                if obj and obj.view_state is vs:
+                    job = obj.box.pump.future
+                    if job is not None and not job.done(): return .005
+                    obj.tag_redraw()
             except ReferenceError:
                 pass  # the view closed meanwhile
+            vs.polling = False
         vs.polling = True
-        bpy.app.timers.register(poll, first_interval=.03)
+        bpy.app.timers.register(poll, first_interval=delay)
 
     @staticmethod
     def _border(context, scene, view, W, H):
@@ -509,6 +705,11 @@ class ViewState:
         self.context = self.note = self.graph = None; self.stopped = 0  # reading the scene: Blender's context of this call ; for the end of it ; the depsgraph it is read from ; how often in a row Blender changed the scene before that
         self.pose = self.setup = self.shape = self.options = None
         self.done = self.samples = self.frame = 0
+        self.budget_key, self.limit_scale, self.retries = None, 1., 0
+        self.queued = self.synced = self.interpolator = self.last_view = None
+        self.presented_frame = self.output_size = None
+        self.presented_count = 0
+        self.dlss = 'OFF'
         self.cost = .03
         self.polling = False; self.starting = False
         self.dirty = self.reset = True
@@ -622,6 +823,12 @@ def asset_names(infos, dg):
 def clock(s): s = int(s); return f'{s // 60:02d}:{s % 60:02d}'
 
 
+def _drop_idle_views():
+    # Only sessions currently in the pool. A live viewport owns its session.
+    context.drop('idle')
+    context.drop('view')
+
+
 def _expire():
     """No render for a while: the video memory goes back, the device and its pipelines stay."""
     s = context.acquire('idle', lambda: None)  # None: none, or a render has it, and starts the clock again when it is done
@@ -639,7 +846,7 @@ def _free(*_):
     context.drop('final')
 
 @bpy.app.handlers.persistent
-def _load(*_, leaving=False): context.drop(leaving=leaving); hostmem.release(); geometry._cache.clear(); images._cache.clear()
+def _load(*_, leaving=False): playback.drain(); context.drop(leaving=leaving); hostmem.release(); geometry._cache.clear(); images._cache.clear()
 
 HANDLERS = ((bpy.app.handlers.render_init, _job), (bpy.app.handlers.render_complete, _free), (bpy.app.handlers.render_cancel, _free), (bpy.app.handlers.load_pre, _load),
             (bpy.app.handlers.depsgraph_update_post, _evaluated), (bpy.app.handlers.frame_change_post, _evaluated))

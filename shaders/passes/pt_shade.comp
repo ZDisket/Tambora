@@ -15,6 +15,7 @@ uint gPx = 0u; bool gAov = false; // AOV output nodes write only for camera vert
 void aovWrite(uint hash, vec3 c, float v);
 #include "lib/surface.glsl"
 
+#define TB_NPR_RAYS 1
 #include "lib/vm.glsl"
 #include "lib/lights.glsl"
 #include "lib/trace.glsl"
