@@ -1,10 +1,10 @@
 # Known issues
 
-Tambora 0.1.0. If you run into something that is not listed here, please [open an issue](https://github.com/ZDisket/Tambora/issues).
+Tambora 0.1.5. If you run into something that is not listed here, please [open an issue](https://github.com/ZDisket/Tambora/issues).
 
 ## Not tested yet
 
-- **AMD and Intel cards.** Everything so far ran on NVIDIA.
+- **AMD and Intel cards.** Nearly everything was tested on NVIDIA. One user reports that Tambora works on a Radeon RX 7900 XTX. Nobody has told us about an Intel card yet.
 - **This version on a real Windows PC.** Earlier versions ran on Windows with an RTX 3080 Ti. This one was tried with the Windows version of Blender under Wine on Linux.
 - Several monitors and high-resolution (HiDPI) displays.
 
@@ -22,6 +22,11 @@ Tambora 0.1.0. If you run into something that is not listed here, please [open a
 - **Thin walls** can let a little light through. Switch off *Light Cache for Later Bounces* if you see it.
 - **Dense white fur, milk and clouds** lose a little light, because paths stop after 62 bounces.
 - **Ultra Speed** is less accurate during quick camera pans when *Share Light Between Frames* is on.
+
+## Fast Animation
+
+- Ignis, the network that brings back fine detail, can leave a faint woven grain in a few places, such as headlights or trees behind a window. It stays out of hair and from behind clear glass.
+- Ignis needs a graphics card with fast AI hardware. On other cards Fast Animation works without it and looks a little softer.
 
 ## 3D view and Preview Animation
 
