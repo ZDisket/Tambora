@@ -21,7 +21,7 @@ constexpr int MEMORY_KIND = MEMORY_OPAQUE_FD;
 #endif
 struct Api {
     void* lib = nullptr; std::string path;
-    void* (*NewDevice)(int); void* (*NewDeviceByUUID)(const void*); void (*ReleaseDevice)(void*); void (*CommitDevice)(void*); void (*SetDeviceBool)(void*, const char*, bool); int (*GetDeviceInt)(void*, const char*); int (*GetDeviceError)(void*, const char**);
+    void* (*NewDevice)(int); void* (*NewDeviceByUUID)(const void*); void* (*NewDeviceByLUID)(const void*); void (*ReleaseDevice)(void*); void (*CommitDevice)(void*); void (*SetDeviceBool)(void*, const char*, bool); int (*GetDeviceInt)(void*, const char*); int (*GetDeviceError)(void*, const char**);
     void* (*NewBuffer)(void*, size_t); void* (*NewSharedBufferFromFD)(void*, int, int, size_t); void* (*NewSharedBufferFromWin32Handle)(void*, int, void*, const void*, size_t); void (*ReleaseBuffer)(void*); void (*ReadBuffer)(void*, size_t, size_t, void*); void (*WriteBuffer)(void*, size_t, size_t, const void*);
     void* (*NewFilter)(void*, const char*); void (*ReleaseFilter)(void*); void (*SetFilterImage)(void*, const char*, void*, int, size_t, size_t, size_t, size_t, size_t); void (*SetFilterBool)(void*, const char*, bool); void (*SetFilterInt)(void*, const char*, int); void (*CommitFilter)(void*); void (*ExecuteFilter)(void*);
 } A;
@@ -61,7 +61,8 @@ bool load(std::string& why) {
 #define G(x) get(A.x, "oidn" #x)
     G(NewDevice); G(NewDeviceByUUID); G(ReleaseDevice); G(CommitDevice); G(SetDeviceBool); G(GetDeviceInt); G(GetDeviceError); G(NewBuffer); G(NewSharedBufferFromFD); G(NewSharedBufferFromWin32Handle); G(ReleaseBuffer); G(ReadBuffer); G(WriteBuffer); G(NewFilter); G(ReleaseFilter); G(SetFilterImage); G(SetFilterBool); G(SetFilterInt); G(CommitFilter); G(ExecuteFilter);
 #undef G
-    if (!ok) { why = "Open Image Denoise at " + A.path + " is too old: version 2 is needed"; A.lib = nullptr; return false; } return true;
+    if (!ok) { why = "Open Image Denoise at " + A.path + " is too old: version 2 is needed"; A.lib = nullptr; return false; }
+    A.NewDeviceByLUID = (void* (*)(const void*))sym(A.lib, "oidnNewDeviceByLUID"); return true; // may be missing
 }
 } // namespace
 
@@ -69,7 +70,9 @@ void Denoiser::close() { if (dev_) A.ReleaseDevice(dev_); dev_ = nullptr; }
 Denoiser::~Denoiser() { close(); }
 bool Denoiser::open(bool cpu) {
     if (dev_ && cpu_ == cpu) return true; close(); const char* m = nullptr; A.GetDeviceError(nullptr, &m); // forget old errors
-    dev_ = cpu ? A.NewDevice(DEV_CPU) : A.NewDeviceByUUID(g_.uuid); if (!dev_) { A.GetDeviceError(nullptr, &m); error_ = m ? m : "no device"; return false; }
+    dev_ = cpu ? A.NewDevice(DEV_CPU) : A.NewDeviceByUUID(g_.uuid);
+    if (!dev_ && !cpu && g_.luidValid && A.NewDeviceByLUID) { A.GetDeviceError(nullptr, &m); dev_ = A.NewDeviceByLUID(g_.luid); } // AMD on Windows: Vulkan and HIP write the UUID of a card differently (found by charlesnty612, pull request 13)
+    if (!dev_) { A.GetDeviceError(nullptr, &m); error_ = m ? m : "no device"; return false; }
     if (cpu) A.SetDeviceBool(dev_, "setAffinity", false); // the threads belong to the host application
     A.CommitDevice(dev_); if (A.GetDeviceError(dev_, &m)) { error_ = m ? m : "device error"; close(); return false; }
     static const char* kind[] = {"?", "CPU", "SYCL", "CUDA", "HIP", "Metal"}; const int t = A.GetDeviceInt(dev_, "type"), v = A.GetDeviceInt(dev_, "version"); cpu_ = cpu;
