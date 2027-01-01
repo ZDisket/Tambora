@@ -1,9 +1,9 @@
 #version 460
-// Detailer: everything of a block that looks at one pixel alone. a[0] X, the features. In this order, each if PARTS_ has its bit:
+// Ignis: everything of a block that looks at one pixel alone. a[0] X, the features. In this order, each if PARTS_ has its bit:
 // 1 ADD: X += offsets a[3] + G a[1] times the matrix a[2] (the channel attention is in it) ; 2 FEED: X += the gated pair of matrices a[4], a[5], of X normalised ; 4 NEXT: X normalised, times a[6] scales, plus the offsets after them, goes to a[7] for the 3 x 3 convolution of the next block
 // 8 POINT: X, normalised if 16 is set too, times the matrix a[6], N planes, to a[7]. Zero beside the picture in a[7].
 // matrices [n][k], then the offsets as matrices with 16 equal rows
-#include "lib/detail.glsl"
+#include "lib/ignis.glsl"
 layout(constant_id = 4) const uint CH = 48;
 layout(constant_id = 5) const uint DO = 7;
 layout(constant_id = 6) const uint N = 2;

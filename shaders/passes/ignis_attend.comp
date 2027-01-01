@@ -1,8 +1,8 @@
 #version 460
-// Detailer, attention between the channels at the smallest level: 4 heads of 32 channels. FINISH false: products of every query with every key, and their squares, added up over 64 x 32 pixels ; true: over the picture, and from them one matrix that leads from the values to the result.
+// Ignis, attention between the channels at the smallest level: 4 heads of 32 channels. FINISH false: products of every query with every key, and their squares, added up over 64 x 32 pixels ; true: over the picture, and from them one matrix that leads from the values to the result.
 // a[0] planes: 8 of queries, 8 of keys (, 8 of values), a[1] sums, a[2] matrix [n][k] of the result, a[3] where the matrix goes, a[4] temperature of every head ; u[3] groups
-#define DETAIL_NO_MATRICES
-#include "lib/detail.glsl"
+#define IGNIS_NO_MATRICES
+#include "lib/ignis.glsl"
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const bool FINISH = false;
 const uint PART = 4u * (1024u + 64u); // of a group: per head 32 x 32 products, squares of 32 queries, of 32 keys

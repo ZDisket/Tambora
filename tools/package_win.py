@@ -298,8 +298,8 @@ def main():
     print(f'note NRD {"included: " + str(nrd) if nrd else "is absent (no " + str(a.nrd_dir / "win/NRD.dll") + "): the package falls back to the simple real-time filter"}')
     oidn3 = sorted((a.oidn3_dir / 'win').glob('OpenImageDenoise3*.dll'))  # denoiser of Preview Animation, loaded at run time; without it the library uses NRD
     if oidn3:
-        (stage / 'lib/oidn3').mkdir(); [shutil.copy2(p, stage / 'lib/oidn3') for p in (*oidn3, a.oidn3_dir / 'win/oidn3_game_c5d.tza', a.oidn3_dir / 'win/oidn3_film_spp.tza')]; lic |= {f'OpenImageDenoise3/{p.name}': p for p in a.oidn3_dir.glob('*.txt')}
-        check('Open Image Denoise 3: three libraries, the networks of the 3D view and of animations and their licences', len(oidn3) == 3 and (stage / 'lib/oidn3/oidn3_game_c5d.tza').stat().st_size == 1462881 and (stage / 'lib/oidn3/oidn3_film_spp.tza').stat().st_size == 1825481 and sum(k.startswith('OpenImageDenoise3/') for k in lic) == 5, ', '.join(p.name for p in oidn3))
+        (stage / 'lib/oidn3').mkdir(); [shutil.copy2(p, stage / 'lib/oidn3') for p in (*oidn3, a.oidn3_dir / 'win/oidn3_game_c5d.tza', a.oidn3_dir / 'win/oidn3_film_spp.tza', a.oidn3_dir / 'win/ignis.bin')]; lic |= {f'OpenImageDenoise3/{p.name}': p for p in a.oidn3_dir.glob('*.txt')}
+        check('Open Image Denoise 3: three libraries, the networks of the 3D view and of animations and their licences', len(oidn3) == 3 and (stage / 'lib/oidn3/oidn3_game_c5d.tza').stat().st_size == 1462881 and (stage / 'lib/oidn3/oidn3_film_spp.tza').stat().st_size == 1825481 and (stage / 'lib/oidn3/ignis.bin').stat().st_size == 7179280 and sum(k.startswith('OpenImageDenoise3/') for k in lic) == 5, ', '.join(p.name for p in oidn3))
     print(f'note Open Image Denoise 3 {"included" if oidn3 else "is absent (tools/oidn3/win)"}')
     windows_extension(stage, ext_zip, lic)
     root = unpack(a.zip, WORK / 'base'); libs = sorted((stage / 'lib').rglob('*.dll')); check_imports(libs, root); scan_python(stage)

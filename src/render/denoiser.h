@@ -23,9 +23,9 @@ struct Oidn3 {
 uint32_t oidn3Speed(Gpu& g); // tbInfo.oidn3
 bool oidn3Counts(); // the network for saved animations with 8 to 32 samples is there
 std::unique_ptr<Oidn3> makeOidn3(Gpu& g, bool fast, std::string& why, bool counts = false); // fast: a little less exact, for the 3D view
-// A second network for saved animations, after Open Image Denoise 3 with its weights for 8 to 32 samples: compares its picture with the noisy one and the guides and puts back detail, straightens edges, calms what flickers (detailer.cpp)
-struct Detailer { float exposure = 0; /* tests: instead of its own */ virtual ~Detailer() = default; virtual void passes(Graph& gr, Oidn3& d, bool restart, std::function<uint64_t(uint32_t&)> kept = {}) = 0; }; // changes d.out in place ; kept: instead of Oidn3::kept (tests)
-std::unique_ptr<Detailer> makeDetailer(Gpu& g, const std::string& weights, std::string& why); const std::string& detailerFile(); // its weights, empty: none
+// A second network for saved animations, after Open Image Denoise 3 with its weights for 8 to 32 samples: compares its picture with the noisy one and the guides and puts back detail, straightens edges, calms what flickers (ignis.cpp)
+struct Ignis { float exposure = 0; /* tests: instead of its own */ virtual ~Ignis() = default; virtual void resize(uint32_t w, uint32_t h) = 0; virtual void passes(Graph& gr, Oidn3& d, bool restart, std::function<uint64_t(uint32_t&)> kept = {}) = 0; }; // changes d.out in place ; kept: instead of Oidn3::kept (tests)
+std::unique_ptr<Ignis> makeIgnis(Gpu& g, const std::string& weights, std::string& why); const std::string& ignisFile(); // its weights, empty: none (denoise_oidn3.cpp)
 struct Oidn3Start { std::unique_ptr<Oidn3> made; std::string why; bool tight = false; }; // tight: only GPU memory was missing
 std::future<Oidn3Start> startOidn3(Gpu& g, bool fast, uint32_t w, uint32_t h, uint32_t W, uint32_t H); // the same on another thread, at this size and with its kernels compiled ; needs Gpu::sideQueue
 // nullptr when the library is missing or unusable ; why: one line for the log

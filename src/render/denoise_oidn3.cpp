@@ -72,6 +72,8 @@ const std::vector<char>& weights(bool fast, bool counts) {
     static const std::vector<char> d = network(forAll(), "oidn3_game_c5d.tza", "the 3D view takes the full network"); return d;
 }
 } // namespace
+// It has learned from the pictures of the network for animations: with another one (TAMBORA_OIDN3_FILM) it stays away. TAMBORA_IGNIS: another file, or "none"
+const std::string& ignisFile() { static const std::string s = [] { const std::string own = setting("TAMBORA_IGNIS"); return own == "none" || !oidn3Counts() ? std::string() : !own.empty() ? own : setting("TAMBORA_OIDN3_FILM").empty() ? api().folder + "ignis.bin" : std::string(); }(); return s; }
 bool oidn3Counts() { return api().error.empty() && forAll().empty() && !filmWeights().empty(); }
 
 struct Oidn3Impl final : Oidn3 {

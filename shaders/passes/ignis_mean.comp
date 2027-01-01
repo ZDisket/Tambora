@@ -1,8 +1,8 @@
 #version 460
-// Detailer, channel attention. LAST false: adds up 256 sums each ; true: the mean over the picture, its matrix, and the weights of the convolution after it scaled with the result.
+// Ignis, channel attention. LAST false: adds up 256 sums each ; true: the mean over the picture, its matrix, and the weights of the convolution after it scaled with the result.
 // a[0] sums, a[1] fewer sums (LAST: scaled weights), a[2] matrix [n][k] and offsets, a[3] weights of the convolution [n][k] ; u[3] number of sums
-#define DETAIL_NO_MATRICES
-#include "lib/detail.glsl"
+#define IGNIS_NO_MATRICES
+#include "lib/ignis.glsl"
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint CH = 48;
 layout(constant_id = 1) const bool LAST = false;

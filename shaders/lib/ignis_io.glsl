@@ -1,4 +1,4 @@
-// Detailer: the input of Open Image Denoise 3 as film_oidn3.comp lays it out, and the curve in which the network sees light (the one of Open Image Denoise)
+// Ignis: the input of Open Image Denoise 3 as film_oidn3.comp lays it out, and the curve in which the network sees light (the one of Open Image Denoise)
 #define PW pc.u[4]
 #define PH pc.u[5]
 vec4 guide(uint plane, uint i) { return vec4(H4(pc.a[0]).v[plane * PW * PH + i]); } // 0 noisy picture, 1 diffuse colour, 2 reflection colour, 3 normal and roughness, 4 motion. In the fourth of 1, 2, 4: the fine texture

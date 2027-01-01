@@ -1,4 +1,4 @@
-// The detailer of saved animations (src/render/detailer.cpp): what its kernels share.
+// Ignis, the detailer of saved animations (src/render/ignis.cpp): what its kernels share.
 // Layout of features: planes of 16 channels, half precision, [plane][y][x][16], with one row and at least one column more than the picture, which stay zero wherever a 3 x 3 convolution reads.
 // A "run" is M pixels of a row that one subgroup computes together with cooperative matrices. Matrices of weights: 16 input channels (rows) x 16 output channels.
 #extension GL_GOOGLE_include_directive : require
@@ -21,7 +21,7 @@ layout(buffer_reference, scalar, buffer_reference_align = 16) buffer Fl4 { vec4 
 #define S pc.u[2] // from row to row
 // first of the 4 vectors of a pixel
 uint at(uint plane, uint x, uint y) { return ((plane * (H + 1u) + y) * S + x) * 4u; }
-#ifndef DETAIL_NO_MATRICES
+#ifndef IGNIS_NO_MATRICES
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
 layout(local_size_x_id = 0) in;

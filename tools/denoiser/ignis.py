@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Turns a checkpoint of the detailer (nafnet3-mesa9600-ema-v1, PyTorch) into the file that the library reads (src/render/detailer.cpp).
-detailer.py ema.pt detailer.bin
+"""Turns a checkpoint of the detailer Ignis (nafnet3-mesa9600-ema-v1, PyTorch) into the file that the library reads (src/render/ignis.cpp).
+ignis.py ema.pt ignis.bin
 Half precision, matrices of 16 input x 16 output channels in the order in which the kernels run. Where the next step looks at one pixel, scales and offsets go into it; beta and gamma go into the matrix before."""
 import sys
 import numpy as np, torch

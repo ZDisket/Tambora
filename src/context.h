@@ -24,7 +24,7 @@ struct tbContext {
             : scene(gpu, graph), renderer(gpu, graph, scene, luts) {}
     };
     std::unique_ptr<RenderState> state;
-    struct { std::unique_ptr<tb::Oidn3> oidn; std::unique_ptr<tb::Detailer> detailer; } filmTest; // tbTestFilmDenoiser
+    struct { std::unique_ptr<tb::Oidn3> oidn; std::unique_ptr<tb::Ignis> detailer; } filmTest; // tbTestFilmDenoiser
     std::unique_ptr<tb::Video> video; // the open one; it goes on when the scene is exchanged
     explicit tbContext(const tb::Gpu::Options& o) : gpu(o), graph(gpu), luts(gpu, tb::Luts::bake(gpu, graph)),
         state(std::make_unique<RenderState>(gpu, graph, luts)) {}

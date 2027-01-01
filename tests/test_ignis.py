@@ -1,8 +1,8 @@
-"""The detailer of saved animations (src/render/detailer.cpp) against the numbers of its author: a short recording with movement and a cut, with and without the state of Open Image Denoise 3. And: odd sizes, a lamp in a dark room.
-The model lies beside the repository (tools/detailer: weights of tools/denoiser/detailer.py and the author's example)."""
+"""Ignis, the detailer of saved animations (src/render/ignis.cpp) against the numbers of its author: a short recording with movement and a cut, with and without the state of Open Image Denoise 3. And: odd sizes, a lamp in a dark room.
+The model lies beside the repository (tools/ignis: weights of tools/denoiser/ignis.py and the author's example)."""
 import sys, pathlib, os; sys.path.insert(0, str(pathlib.Path(__file__).parent / 'lib'))
 from harness import *
-D = pathlib.Path(os.environ.get('TAMBORA_DETAILER_DIR', ROOT.parent / 'tools' / 'detailer')); WEIGHTS = str(next(D.glob('*.bin')) if D.exists() else sys.exit(f'FAIL no model in {D}: weights from tools/denoiser/detailer.py and the folder example of its author, or TAMBORA_DETAILER_DIR')).encode()
+D = pathlib.Path(os.environ.get('TAMBORA_IGNIS_DIR', ROOT.parent / 'tools' / 'ignis')); WEIGHTS = str(next(D.glob('*.bin')) if D.exists() else sys.exit(f'FAIL no model in {D}: weights from tools/denoiser/ignis.py and the folder example of its author, or TAMBORA_IGNIS_DIR')).encode()
 half = lambda *a: np.stack(a, -1).astype(np.float16)
 def pack(x, z, spp): # shaders/passes/film_oidn3.comp
     c = lambda i: x[..., i]; extra = np.where(spp == 32, .5, np.where(spp == 16, .25, 0)).astype(np.float32); return b''.join(p.tobytes() for p in (half(c(0), c(1), c(2), np.ones_like(c(0))), half(c(3), c(4), c(5), c(16)), half(c(6), c(7), c(6).astype(np.float32) + extra, c(17)), half(c(9), c(10), c(11), c(12)), half(c(13), c(14), c(15), c(18)), z.astype(np.float32)))
@@ -11,7 +11,7 @@ def detail(e, w, h, restart, data, base=None, kept=None, exposure=0., detailer=W
     B.call('tbTestFilmDenoiser', e.h, detailer, w, h, int(restart), data, ptr(base), ptr(kept), C.c_float(exposure), ptr(out), C.byref(ms)); return out[..., :3].astype(np.float32)
 shown = lambda v: (lambda q: (q / (1 + q)) ** (1 / 2.2) * 255)(np.clip(v, 0, None))
 def main():
-    g = Gate('detailer', 5)
+    g = Gate('ignis', 5)
     def same():
         I, R = (dict(np.load(D / 'example' / f'{n}.npz')) for n in ('example', 'expected'))
         with gpu_lock(), Engine() as e:

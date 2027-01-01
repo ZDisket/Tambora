@@ -1,7 +1,7 @@
 #version 460
-// Detailer, between two levels. DOWN: 2 x 2 pixels become one. Else: one pixel becomes 2 x 2, mixed with what the way down left there.
+// Ignis, between two levels. DOWN: 2 x 2 pixels become one. Else: one pixel becomes 2 x 2, mixed with what the way down left there.
 // a[0] source, K planes, a[1] weights [4][k][n], else then [k of the result][n], and offsets, a[2] result, N planes ; u[0..2] size of the smaller picture, u[4..5] height and row step of the larger one
-#include "lib/detail.glsl"
+#include "lib/ignis.glsl"
 layout(constant_id = 4) const uint K = 3;
 layout(constant_id = 5) const uint N = 6;
 layout(constant_id = 6) const bool DOWN = true;

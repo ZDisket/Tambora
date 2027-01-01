@@ -1,13 +1,13 @@
 #version 460
-// Detailer: brightness of the picture, and the 32 channels that the network reads. a[0] the input of Open Image Denoise 3, a[1] its output, a[2] what it keeps of this frame (0: not told), a[3] tiles, a[4] brightness, a[5] memory of the frame before, a[6] channels
+// Ignis: brightness of the picture, and the 32 channels that the network reads. a[0] the input of Open Image Denoise 3, a[1] its output, a[2] what it keeps of this frame (0: not told), a[3] tiles, a[4] brightness, a[5] memory of the frame before, a[6] channels
 // u[4], u[5] size of the picture, u[6] 1: there is no frame before, u[7] pixels from row to row in a[2], u[8] exposure to take instead of its own (float, 0: none)
 // MODE 0: mean brightness of tiles of about 16 x 16 pixels ; 1: exposure from them ; 2: channels ; the picture goes on mirrored to multiples of 16
 // The memory: picture on the curve and depth, 16 bytes a pixel, then the 4 channels that the network left for itself, 8 bits each
-#define DETAIL_NO_MATRICES
-#include "lib/detail.glsl"
+#define IGNIS_NO_MATRICES
+#include "lib/ignis.glsl"
 layout(local_size_x = 16, local_size_y = 4) in;
 layout(constant_id = 0) const uint MODE = 0;
-#include "lib/detail_io.glsl"
+#include "lib/ignis_io.glsl"
 shared float sum[64], many[64];
 uvec2 mirrored(ivec2 p) { const ivec2 n = ivec2(PW, PH), m = 2 * n - 2; p = ((p % m) + m) % m; return uvec2(min(p, m - p)); }
 float slope(ivec2 p) { const float z = depthOf(mirrored(p)); return z > 3.4e38 ? 0.0 : log(1.0 + min(z, 1e6)); }

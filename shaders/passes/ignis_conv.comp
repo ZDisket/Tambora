@@ -1,7 +1,7 @@
 #version 460
-// Detailer: 3 x 3 convolution from K planes to N. GATED: then one half of the channels times the other, N / 2 planes remain, and the sums of every run go to a[3] for the channel attention.
+// Ignis: 3 x 3 convolution from K planes to N. GATED: then one half of the channels times the other, N / 2 planes remain, and the sums of every run go to a[3] for the channel attention.
 // a[0] source, from one row and one column before it on (zero around the picture), a[1] weights [dx][k][dy][n] and offsets, a[2] result ; u[3] runs in a row. A subgroup computes LINES rows at once: fewer loads of weights, and the rows share their neighbours
-#include "lib/detail.glsl"
+#include "lib/ignis.glsl"
 layout(constant_id = 4) const uint K = 3;
 layout(constant_id = 5) const uint N = 6;
 layout(constant_id = 6) const uint LINES = 4;
