@@ -265,6 +265,9 @@ typedef struct {
 /* Measurement: compiles one compute kernel with these specialization constants, past every cache of the library. bytes: its size in a pipeline cache */
 TB_EXPORT tbResult tbTestShader(tbContext*, const char* shader, const uint32_t* spec, uint32_t specCount, double* ms, uint64_t* bytes);
 TB_EXPORT tbResult tbTestVm(tbContext*, tbVmTest*);
+/* Test bench of the denoisers for saved animations, one frame after the other: in 44 bytes a pixel (shaders/passes/film_oidn3.comp), out 4 half floats a pixel, both bottom-up. detailer: its weights, null: Open Image Denoise 3 alone.
+ * restart: forget the frames before. base (may be null): the picture of Open Image Denoise 3, which then does not run, and kept (may be null) what it keeps of the frame, 4 half floats a pixel each. exposure: for the detailer, 0: its own. ms: time on the card */
+TB_EXPORT tbResult tbTestFilmDenoiser(tbContext*, const char* detailer, uint32_t width, uint32_t height, uint32_t restart, const void* in, const void* base, const void* kept, float exposure, void* out, double* ms);
 
 /* Shader preparation. Pipelines are kept on disk (in cacheDir, per GPU and driver); these calls compile what is not there in the background, on a
  * few threads of lower priority, so that a render finds them ready. Renders use the exact pipeline of their scene when it is ready, else a general

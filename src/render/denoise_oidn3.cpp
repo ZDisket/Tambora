@@ -20,6 +20,7 @@ struct Api {
     bool (*IsVulkanDeviceSupported)(VkInstance, VkPhysicalDevice); void* (*NewVulkanDevice)(VkInstance, VkPhysicalDevice, VkDevice, VkQueue, uint32_t); void (*ReleaseDevice)(void*); void (*CommitDevice)(void*); void (*SetDeviceBool)(void*, const char*, bool); int (*GetDeviceInt)(void*, const char*); int (*GetDeviceError)(void*, const char**);
     void* (*NewSharedBufferFromVulkan)(void*, VkBuffer, size_t); void (*ReleaseBuffer)(void*); void* (*NewFilter)(void*, const char*); void (*ReleaseFilter)(void*); void (*SetFilterImage)(void*, const char*, void*, int, size_t, size_t, size_t, size_t, size_t);
     void (*SetSharedFilterData)(void*, const char*, void*, size_t); void (*SetFilterBool)(void*, const char*, bool); void (*SetFilterFloat2)(void*, const char*, float, float); void (*CommitFilter)(void*); void (*ExecuteVulkanFilterAsync)(void*, VkCommandBuffer);
+    uint64_t (*GetVulkanFilterHistoryHidden)(void*, size_t*, size_t*) = nullptr; // may be missing
 };
 Api load() { // TAMBORA_OIDN3: file to use ; otherwise oidn3/ beside our own library
     Api a; std::string path;
@@ -37,7 +38,7 @@ Api load() { // TAMBORA_OIDN3: file to use ; otherwise oidn3/ beside our own lib
 #define G(x) get(a.x, "oidn" #x)
     G(IsVulkanDeviceSupported); G(NewVulkanDevice); G(ReleaseDevice); G(CommitDevice); G(SetDeviceBool); G(GetDeviceInt); G(GetDeviceError); G(NewSharedBufferFromVulkan); G(ReleaseBuffer); G(NewFilter); G(ReleaseFilter); G(SetFilterImage); G(SetSharedFilterData); G(SetFilterBool); G(SetFilterFloat2); G(CommitFilter); G(ExecuteVulkanFilterAsync);
 #undef G
-    if (ok) a.lib = l; else a.error = path + " is not Open Image Denoise 3 with Vulkan"; return a;
+    a.GetVulkanFilterHistoryHidden = (decltype(a.GetVulkanFilterHistoryHidden))sym("oidnGetVulkanFilterHistoryHidden"); if (ok) a.lib = l; else a.error = path + " is not Open Image Denoise 3 with Vulkan"; return a;
 }
 const Api& api() { static const Api a = load(); return a; }
 std::vector<char> read(const std::string& path) {
@@ -102,6 +103,7 @@ struct Oidn3Impl final : Oidn3 {
         const Api& A = api(); A.SetFilterFloat2(filter, "jitterOffset", jx, jy); if (restart || fresh) A.SetFilterBool(filter, "resetHistory", true); fresh = false;
         A.CommitFilter(filter); A.ExecuteVulkanFilterAsync(filter, c); check();
     }
+    uint64_t kept(uint32_t& step) override { step = 0; const Api& A = api(); if (!A.GetVulkanFilterHistoryHidden) return 0; size_t at = 0, row = 0; const uint64_t a = A.GetVulkanFilterHistoryHidden(filter, &at, &row); check(); step = uint32_t(row / 8); return a ? a + at : 0; }
 };
 uint32_t oidn3Speed(Gpu& g) { static std::mutex m; static VkPhysicalDevice asked = VK_NULL_HANDLE; static bool runs = false; const Api& A = api(); std::lock_guard l(m); if (A.lib && asked != g.phys) { runs = A.IsVulkanDeviceSupported(g.inst, g.phys); asked = g.phys; } return !A.lib || !runs ? 0 : g.caps.coopMatrixFast ? 2 : 1; }
 std::unique_ptr<Oidn3> makeOidn3(Gpu& g, bool fast, std::string& why, bool counts) { why = api().error; if (!why.empty()) return nullptr; try { GpuTurn turn; auto o = std::make_unique<Oidn3Impl>(g, fast); o->counts = counts; o->open(g.queue); return o; } catch (const Error& e) { why = e.what(); return nullptr; } }

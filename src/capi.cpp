@@ -1,6 +1,7 @@
 // C API boundary: converts exceptions to error codes. Nothing may throw past this file.
 #include "context.h"
 #include "core/hash.h"
+#include "render/denoiser.h"
 #include "scene/meshread.h"
 #include "shared/vm_ops.h"
 #include <algorithm>
@@ -276,6 +277,15 @@ tbResult tbTestShader(tbContext* c, const char* shader, const uint32_t* spec, ui
             size_t k = 0; vkGetPipelineCacheData(g.dev, pc, &k, nullptr); *bytes = k;
         } catch (...) { vkDestroyPipelineCache(g.dev, pc, nullptr); throw; }
         vkDestroyPipelineCache(g.dev, pc, nullptr);
+    });
+}
+tbResult tbTestFilmDenoiser(tbContext* c, const char* detailer, uint32_t w, uint32_t h, uint32_t restart, const void* in, const void* base, const void* kept, float exposure, void* out, double* ms) {
+    return guardC(c, [&] {
+        CTX; if (!in || !out || !ms || !w || !h) throw tb::Error(tb::Err::BadArgument, "null pointer"); auto& g = c->gpu; auto& T = c->filmTest; std::string why; const size_t n = (size_t)w * h; if (!T.oidn && !(T.oidn = tb::makeOidn3(g, false, why, true))) throw tb::Error(tb::Err::Generic, why);
+        if (detailer && !T.detailer && !(T.detailer = tb::makeDetailer(g, detailer, why))) throw tb::Error(tb::Err::Generic, why); auto& d = *T.oidn; d.resize(w, h, w, h); g.write(d.in, 0, in, n * 44); tb::Graph gr(g); tb::Buffer k;
+        if (base) g.write(d.out, 0, base, n * 8); else gr.pass("Open Image Denoise 3", {tb::Graph::r(d.in, tb::Use::CompR), tb::Graph::r(d.out, tb::Use::CompW)}, [&](VkCommandBuffer cb) { d.record(cb, 0, 0, restart); }); if (kept) k = g.uploadBytes(kept, n * 8, "test: state of the denoiser");
+        std::function<uint64_t(uint32_t&)> f; if (base) f = [&](uint32_t& step) { step = w; return k ? k.addr : 0; }; if (detailer) T.detailer->exposure = exposure; if (detailer) T.detailer->passes(gr, d, restart, f);
+        gr.execute(); *ms = 0; for (auto& x : gr.timings()) { *ms += x.ms; if (std::getenv("TAMBORA_DETAILER_LOG")) tb::logf("%-36s %3u x %7.3f ms", x.name.c_str(), x.count, x.ms); } g.read(d.out, 0, out, n * 8); g.destroy(k);
     });
 }
 tbResult tbTestVm(tbContext* c, tbVmTest* d) { return guard([&] { CTX; check(d); c->vmTest.run(*d); }); }

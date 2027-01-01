@@ -73,6 +73,7 @@ PipeDesc PipeDesc::compute(std::string s, std::vector<uint32_t> v) {
 std::string PipeDesc::key() const {
     std::string k = graphics ? gfx.vert + "|" + gfx.frag : shader; for (uint32_t v : values()) k += "/" + std::to_string(v);
     if (graphics) { k += "|"; for (VkFormat f : gfx.color) k += std::to_string((int)f) + ","; k += std::to_string((int)gfx.depth) + "," + std::to_string((int)gfx.depthOp) + "," + std::to_string(gfx.depthWrite) + std::to_string(gfx.depthClamp) + std::to_string(gfx.tint) + "," + std::to_string(gfx.cull) + "," + std::to_string(gfx.biasConst) + "," + std::to_string(gfx.biasSlope); }
+    if (wholeSubgroups) k += "|sg" + std::to_string(wholeSubgroups);
     return k;
 }
 uint64_t PipeDesc::hash() const {
@@ -160,7 +161,8 @@ static VkShaderModule moduleOf(const Device& d, const std::string& n) { const Sp
 static VkResult create(const Device& dv, const PipeDesc& d, VkPipelineCache cache, VkPipeline* out, VkPipelineCreateFlags flags) {
     if (!d.graphics) {
         SpecInfo sp(d.spec); VkShaderModule m = moduleOf(dv, d.shader); VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", &sp.i}; ci.layout = dv.layout; ci.flags = flags;
+        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", &sp.i}; ci.layout = dv.layout; ci.flags = flags; VkPipelineShaderStageRequiredSubgroupSizeCreateInfo size{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, nullptr, d.wholeSubgroups};
+        if (d.wholeSubgroups) ci.stage.flags = VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT; if (d.wholeSubgroups > 1) ci.stage.pNext = &size;
         const VkResult r = vkCreateComputePipelines(dv.dev, cache, 1, &ci, nullptr, out); vkDestroyShaderModule(dv.dev, m, nullptr);
         return r;
     }

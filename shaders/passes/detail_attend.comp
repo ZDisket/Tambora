@@ -1,0 +1,31 @@
+#version 460
+// Detailer, attention between the channels at the smallest level: 4 heads of 32 channels. FINISH false: products of every query with every key, and their squares, added up over 64 x 32 pixels ; true: over the picture, and from them one matrix that leads from the values to the result.
+// a[0] planes: 8 of queries, 8 of keys (, 8 of values), a[1] sums, a[2] matrix [n][k] of the result, a[3] where the matrix goes, a[4] temperature of every head ; u[3] groups
+#define DETAIL_NO_MATRICES
+#include "lib/detail.glsl"
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const bool FINISH = false;
+const uint PART = 4u * (1024u + 64u); // of a group: per head 32 x 32 products, squares of 32 queries, of 32 keys
+shared f16vec4 q[FINISH ? 1 : 1024], k[FINISH ? 1 : 1024]; shared vec4 m[FINISH ? 1088 : 1];
+void main() {
+    const uint i = gl_LocalInvocationIndex;
+    if (!FINISH) {
+        vec4 s[4][2], n[4]; for (uint h = 0u; h < 4u; h++) s[h][0] = s[h][1] = n[h] = vec4(0);
+        for (uint t = 0u; t < 16u; t++) { const uvec2 o = gl_WorkGroupID.xy * uvec2(64, 32) + uvec2(t & 3u, t >> 2) * uvec2(16, 8), p = o + uvec2(i & 15u, i >> 4); if (o.x >= W || o.y >= H) continue;
+            for (uint h = 0u; h < 4u; h++) {
+                for (uint c = 0u; c < 8u; c++) { const bool in_ = p.x < W && p.y < H; const uint w = at(2u * h + (c >> 2), p.x, p.y) + (c & 3u), v = at(8u + 2u * h + (c >> 2), p.x, p.y) + (c & 3u); q[c * 128u + i] = in_ ? H4(pc.a[0]).v[w] : f16vec4(0); k[c * 128u + i] = in_ ? H4(pc.a[0]).v[v] : f16vec4(0); }
+                barrier(); const uint a = i >> 2, b = (i & 3u) * 2u; for (uint p2 = 0u; p2 < 128u; p2++) { const float e = float(q[(a >> 2) * 128u + p2][a & 3u]); s[h][0] += e * vec4(k[b * 128u + p2]); s[h][1] += e * vec4(k[(b + 1u) * 128u + p2]); }
+                if (i < 16u) for (uint p2 = 0u; p2 < 128u; p2++) { const vec4 e = vec4(i < 8u ? q[i * 128u + p2] : k[(i - 8u) * 128u + p2]); n[h] += e * e; } barrier();
+            } }
+        const uint g = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * PART / 4u; Fl4 to = Fl4(pc.a[1]);
+        for (uint h = 0u; h < 4u; h++) { const uint b = g + h * 272u; to.v[b + i * 2u] = s[h][0]; to.v[b + i * 2u + 1u] = s[h][1]; if (i < 16u) to.v[b + 256u + i] = n[h]; }
+        return;
+    }
+    for (uint c = i; c < PART / 4u; c += 128u) { vec4 s = vec4(0); for (uint g = 0u; g < pc.u[3]; g++) s += Fl4(pc.a[1]).v[g * (PART / 4u) + c]; m[c] = s; } barrier();
+    { const uint h = i >> 5, a = i & 31u, b = h * 272u; const float one = Fl(pc.a[4]).v[h] * inversesqrt(max(m[b + 256u + (a >> 2)][a & 3u], 1e-24)); vec4 r[8]; float top = -1e30; // softmax of a query over the keys
+      for (uint j = 0u; j < 8u; j++) { r[j] = m[b + a * 8u + j] * one * inversesqrt(max(m[b + 264u + j], vec4(1e-24))); top = max(top, max(max(r[j].x, r[j].y), max(r[j].z, r[j].w))); } float all = 0.0; for (uint j = 0u; j < 8u; j++) { r[j] = exp(r[j] - top); all += dot(r[j], vec4(1)); }
+      for (uint j = 0u; j < 8u; j++) m[b + a * 8u + j] = r[j] / all; }
+    barrier();
+    for (uint e = i; e < 64u * 64u; e += 128u) { const uint n = e >> 9, kp = (e >> 6) & 7u, c = (e & 63u) >> 2, h = kp >> 1, j = (kp & 1u) * 16u + c; vec4 s = vec4(0); // value channel j of head h -> four channels of plane n
+        for (uint a = 0u; a < 32u; a++) s += m[h * 272u + a * 8u + (j >> 2)][j & 3u] * vec4(H4(pc.a[2]).v[(n * 8u + 2u * h + (a >> 4)) * 64u + (a & 15u) * 4u + (e & 3u)]); H4(pc.a[3]).v[e] = f16vec4(s); }
+}

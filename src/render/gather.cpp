@@ -46,6 +46,10 @@ bool Renderer::steady(const Buffer& out, VkDeviceSize at) {
     Push p{}; p.p[1] = D.in.addr; p.p[2] = D.out.addr; p.p[3] = out.addr + at; p.u[0] = 1; p.u[1] = done_; std::vector<Graph::Ref> u = {Graph::r(film_, Use::CompR), Graph::r(D.in, Use::CompRW)}; if (adapt_) u.push_back(Graph::r(adapt_, Use::CompR));
     static const bool recorded = std::getenv("TAMBORA_CAPTURE_FILM_SPP") != nullptr; p.u[2] = recorded; // for training: the number of samples beside the picture, where the filter does not look
     full("denoiser: noisy picture", "film_oidn3.comp", p, std::move(u)); gr_.pass("Open Image Denoise 3", {Graph::r(D.in, Use::CompR), Graph::r(D.out, Use::CompW)}, [&D, restart](VkCommandBuffer c) { D.record(c, 0, 0, restart); });
+    if (D.counts && !detailerFile().empty() && !detailerOff_) { // an experiment: TAMBORA_DETAILER names its weights
+        std::string why; if (!detailer_ && !(detailer_ = makeDetailer(g_, detailerFile(), why))) { logf("%s: animations without the detailer", why.c_str()); detailerOff_ = true; }
+        if (detailer_) try { detailer_->passes(gr_, D, restart); } catch (const Error& e) { if (e.code != Err::OutOfMemory) throw; logf("%s: animations without the detailer", e.what()); detailer_.reset(); detailerOff_ = true; }
+    }
     std::vector<Graph::Ref> r = {Graph::r(D.out, Use::CompR), Graph::r(D.in, Use::CompR), Graph::r(out, Use::CompW)}; const float strength = set_.upscaleSharpness;
     if (strength > 0) { // crispness
         bool first = restart || !sharpValid_; for (auto& b : sharp_) if (b.size != VkDeviceSize(w_) * h_ * 4) { g_.destroy(b); b = g_.buffer(VkDeviceSize(w_) * h_ * 4, "sharpening: amounts"); first = true; }

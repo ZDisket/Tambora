@@ -1,0 +1,24 @@
+#version 460
+// Detailer: 3 x 3 convolution from K planes to N. GATED: then one half of the channels times the other, N / 2 planes remain, and the sums of every run go to a[3] for the channel attention.
+// a[0] source, from one row and one column before it on (zero around the picture), a[1] weights [dx][k][dy][n] and offsets, a[2] result ; u[3] runs in a row. A subgroup computes LINES rows at once: fewer loads of weights, and the rows share their neighbours
+#include "lib/detail.glsl"
+layout(constant_id = 4) const uint K = 3;
+layout(constant_id = 5) const uint N = 6;
+layout(constant_id = 6) const uint LINES = 4;
+layout(constant_id = 7) const bool GATED = true;
+shared f16vec4 sh[NSG * M * N * 2];
+void main() {
+    const uint x = RUN_X, y = gl_WorkGroupID.y * LINES; if (x >= W) return; MatC r[LINES * N];
+    [[unroll]] for (uint n = 0u; n < N; n++) { MatC b; LOAD(b, pc.a[1], (9u * K * N + n) * 64u, 4u); [[unroll]] for (uint l = 0u; l < LINES; l++) r[l * N + n] = b; }
+    [[unroll]] for (uint c = 0u; c < 3u; c++) [[unroll]] for (uint k = 0u; k < K; k++) {
+        MatA a[LINES + 2]; [[unroll]] for (uint l = 0u; l < LINES + 2u; l++) LOAD(a[l], pc.a[0], at(k, x, y) + (l * S + c) * 4u, 4u);
+        [[unroll]] for (uint d = 0u; d < 3u; d++) [[unroll]] for (uint n = 0u; n < N; n++) { MatW w; coopMatLoad(w, H4(pc.a[1]).v, (((c * K + k) * 3u + d) * N + n) * 64u, 4u, ROWS); [[unroll]] for (uint l = 0u; l < LINES; l++) r[l * N + n] = coopMatMulAdd(a[l + d], w, r[l * N + n]); }
+    }
+    if (!GATED) { [[unroll]] for (uint l = 0u; l < LINES; l++) [[unroll]] for (uint n = 0u; n < N; n++) STORE(r[l * N + n], pc.a[2], at(n, x, y + l), 4u); return; }
+    const uint G = N / 2u, mine = gl_SubgroupID * M * N * 2u, last = min(M, W - x);
+    [[unroll]] for (uint l = 0u; l < LINES; l++) {
+        [[unroll]] for (uint n = 0u; n < G; n++) { GATE(r[l * N + n], r[l * N + n + G]); STORE(r[l * N + n], pc.a[2], at(n, x, y + l), 4u); coopMatStore(r[l * N + n], sh, mine + n * M * 4u, 4u, ROWS); }
+        SGBARRIER; for (uint q = gl_SubgroupInvocationID; q < G * 4u; q += SGS) { vec4 s = vec4(0); for (uint p = 0u; p < last; p++) s += vec4(sh[mine + ((q >> 2) * M + p) * 4u + (q & 3u)]); Fl4(pc.a[3]).v[((y + l) * pc.u[3] + x / M) * G * 4u + q] = s; }
+        SGBARRIER;
+    }
+}
