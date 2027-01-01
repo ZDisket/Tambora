@@ -10,9 +10,27 @@
 layout(local_size_x = 64) in;
 shared uint part[64];
 // atomicAdd(array[key], 1) with one atomic for all threads of the subgroup that have the same key, for up to 4 keys: most paths share a few materials
+// Keep all subgroup operations in uniform control flow (no early return inside the loop),
+// avoiding divergent-reconvergence miscompilation on AMD LLPC Wave64.
 uint add(uint64_t a, uint key) {
-    for (uint k = 0u; k < 4u; k++) if (subgroupBroadcastFirst(key) == key) { uint o = subgroupExclusiveAdd(1u), n = subgroupAdd(1u), b = 0u; if (subgroupElect()) b = atomicAdd(RwU32(a + 4ul * key).v, n); return subgroupBroadcastFirst(b) + o; }
-    return atomicAdd(RwU32(a + 4ul * key).v, 1u);
+    bool done = false;
+    uint res = 0u;
+    for (uint k = 0u; k < 4u; k++) {
+        uvec4 pending = subgroupBallot(!done);
+        if (subgroupBallotBitCount(pending) == 0u) break;
+        uint leader = subgroupBallotFindLSB(pending);
+        uint firstKey = subgroupOr(gl_SubgroupInvocationID == leader ? key : 0u);
+        bool match = !done && key == firstKey;
+        uvec4 mask = subgroupBallot(match);
+        uint n = subgroupBallotBitCount(mask);
+        uint o = subgroupBallotExclusiveBitCount(mask);
+        uint b = 0u;
+        if (gl_SubgroupInvocationID == leader) b = atomicAdd(RwU32(a + 4ul * firstKey).v, n);
+        b = subgroupOr(b);
+        if (match) { res = b + o; done = true; }
+    }
+    if (!done) res = atomicAdd(RwU32(a + 4ul * key).v, 1u);
+    return res;
 }
 void main() { // p[0] hits, p[2] queue in, p[3] counters, p[4] queue out, p[5] key per queue entry, p[6] count[256], next[256]
     uint64_t C = pc.p[6], N = pc.p[6] + 1024ul;
