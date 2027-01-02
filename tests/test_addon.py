@@ -1,9 +1,9 @@
 """Add-on tests. Runs the scripts in tests/addon inside Blender and collects their CHECK lines.
 
-    python tests/test_addon.py [basic render data matx reuse nodekey meshread shaders view_sync kept view stress panel scenes package real passes filter lamps tier quit lost preview ui stress_real kept_real materials]
+    python tests/test_addon.py [basic render data matx reuse nodekey meshread shaders view_sync kept view stress panel card scenes package real passes filter lamps tier quit lost preview ui stress_real kept_real materials]
 
 Default: everything up to `package`. Background tests use the recording library and, unless TAMBORA_VM is set, a stand-in material compiler.
-`view` and `panel` need xvfb-run; `panel` draws in software, with real clicks. `real` runs what needs a built library (TAMBORA_LIB, default build/tambora.so) and vm.py: itself, `reused` (`reuse` with pictures), `passes`, `filter`, `lamps`, `tier`, `quit`, `lost`, `preview`, `ui`.
+`view`, `panel` and `card` need xvfb-run; the last two draw in software, `panel` with real clicks. `real` runs what needs a built library (TAMBORA_LIB, default build/tambora.so) and vm.py: itself, `reused` (`reuse` with pictures), `passes`, `filter`, `lamps`, `tier`, `quit`, `lost`, `preview`, `ui`.
 `stress` and `stress_real` do random things in a window, a while per seed (t_stress.py; `stress_real` only when named).
 `kept_real` (only when named, 11 minutes): `reused` for scenes that Blender keeps between renders (Persistent Data).
 `materials` (only when named) compares with Cycles, optionally only the sheets named after it (images attributes rays surfaces)."""
@@ -70,6 +70,7 @@ def main(which):
     if 'scenes' in which:
         for n, p in SCENES.items(): collect('scenes', blender(here / 't_scene.py', str(TOOLS / 'scenes' / p), n, env=fake, timeout=900), totals)
     if 'panel' in which: collect('panel', blender(here / 't_panel.py', window='opengl', env=dict(fake, LIBGL_ALWAYS_SOFTWARE='1', __GLX_VENDOR_LIBRARY_NAME='mesa'), timeout=120), totals)
+    if 'card' in which: collect('card', blender(here / 't_card.py', window='opengl', env=dict(fake, LIBGL_ALWAYS_SOFTWARE='1', __GLX_VENDOR_LIBRARY_NAME='mesa'), timeout=120), totals)
     if 'package' in which: collect('package', blender(here / 't_package.py', env={'TAMBORA_LIB': 'fake'}), totals)
     real = {'TAMBORA_LIB': os.environ.get('TAMBORA_LIB', str(ROOT / 'build/tambora.so')), 'TAMBORA_VM': os.environ.get('TAMBORA_VM', 'own')}
     for n in ('real', 'passes', 'filter', 'lamps', 'tier'):  # the library takes the GPU lock itself
@@ -101,4 +102,4 @@ def main(which):
     print(f'{totals[0]} passed, {totals[1]} failed, {time.time() - t0:.0f} s'); return totals[1] or not totals[0]
 
 
-if __name__ == '__main__': sys.exit(bool(main(sys.argv[1:] or ['basic', 'render', 'data', 'matx', 'reuse', 'nodekey', 'meshread', 'shaders', 'view_sync', 'kept', 'view', 'stress', 'panel', 'scenes', 'package'])))
+if __name__ == '__main__': sys.exit(bool(main(sys.argv[1:] or ['basic', 'render', 'data', 'matx', 'reuse', 'nodekey', 'meshread', 'shaders', 'view_sync', 'kept', 'view', 'stress', 'panel', 'card', 'scenes', 'package'])))
