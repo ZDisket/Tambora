@@ -4,7 +4,7 @@ from harness import *
 def triangle(e, w=640, h=480):
     a = np.zeros((h, w, 4), np.float32); B.call('tbTestTriangle', e.h, w, h, a.ctypes.data_as(C.c_void_p)); return a
 with gpu_lock():
-    g0, g1 = Gate(0, 7), Gate(1, 5)
+    g0, g1 = Gate(0, 10), Gate(1, 5)
     def env():
         s = subprocess.run(['vulkaninfo'], capture_output=True, text=True).stdout
         g0.check('vulkaninfo: real GPU', 'PHYSICAL_DEVICE_TYPE_DISCRETE_GPU' in s and 'llvmpipe' not in s.split('Device Properties')[0][-400:], next((l.strip() for l in s.splitlines() if 'deviceName' in l), ''))
@@ -19,6 +19,21 @@ with gpu_lock():
             write_exr(OUT / 'triangle.exr', a); sheet(RESULTS / 'phase01/triangle.png', [('offscreen triangle, 640x480', a)], 1, 'First headless render: skeleton triangle, validation layers on.')
             g1.check('validation clean', e.info().validationErrors == 0)
     g1.run('render', render)
+    def device():
+        old = os.environ.get('TAMBORA_DEVICE')
+        try:
+            os.environ.pop('TAMBORA_DEVICE', None)
+            with Engine() as e: name = e.info().device.decode()
+            os.environ['TAMBORA_DEVICE'] = name.upper()
+            with Engine() as e: g0.check('TAMBORA_DEVICE: a card by its name', e.info().device.decode() == name, name)
+            os.environ['TAMBORA_DEVICE'] = '0'
+            with Engine() as e: g0.check('TAMBORA_DEVICE: a card by its number', e.info().device, e.info().device.decode())
+            os.environ['TAMBORA_DEVICE'] = 'no such card'
+            try: Engine().close(); err = None
+            except B.TamboraError as x: err = x
+            g0.check('TAMBORA_DEVICE: a card that is not there is an error that lists the others', err is not None and err.code == 5 and name in str(err), err)
+        finally: os.environ.pop('TAMBORA_DEVICE', None); os.environ.update({'TAMBORA_DEVICE': old} if old is not None else {})
+    g0.run('device', device)
     def planted():
         os.environ['TAMBORA_SELFTEST_HAZARD'] = '1'
         try:

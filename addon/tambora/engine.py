@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 import numpy as np
 import bpy
 from . import binding as B, context, hostmem, passes, preview, properties, sequence, viewport
+from .context import chosen_card  # `context` is Blender's in the methods of the view
 from .export import Exporter, camera, dna, geometry, images
 from .util import NONE, Warnings, get
 
@@ -27,10 +28,10 @@ def message(e):
 class Session:
     """A native context together with the exporter that mirrors a scene into it."""
     losses = 0  # how often this Blender has lost the graphics card: each time every session of the process is over (checkLost in src/core/gpu.h)
-    def __init__(self, no_rt, validation):
-        self.born = Session.losses; self.options = no_rt, validation; self.exporter = None
+    def __init__(self, no_rt, validation, card):
+        self.born = Session.losses; self.options = no_rt, validation, card; self.exporter = None
         # The device is made beside the reading of the scene, but on Windows not beside Blender's main thread: see MAIN_THREAD_DEVICE in shaders.py
-        self.ctx = context.Context(no_rt, validation, soon=sys.platform != 'win32' or threading.current_thread() is not threading.main_thread()); self.exporter = Exporter(self.ctx); self.broken = False; self.frame = None  # frame: last real time picture of an animation, its history goes on
+        self.ctx = context.Context(no_rt, validation, card, soon=sys.platform != 'win32' or threading.current_thread() is not threading.main_thread()); self.exporter = Exporter(self.ctx); self.broken = False; self.frame = None  # frame: last real time picture of an animation, its history goes on
     def close(self, leaving=False): self.ctx.close(leaving)
     @property
     def gone(self): return self.born != Session.losses
@@ -55,7 +56,7 @@ class Session:
 
 
 def open_session(role, scene):
-    t = scene.tambora; opt = t.force_no_rt, t.validation
+    t = scene.tambora; opt = t.force_no_rt, t.validation, context.chosen_card()
     def make():
         if role == 'final': return context.acquire('idle', lambda: Session(*opt))
         if role == 'view':
@@ -103,6 +104,7 @@ def messages(new, notes):
 class TamboraRender(bpy.types.RenderEngine):
     bl_idname = 'TAMBORA'; bl_label = 'Tambora'
     off = False  # a view that lost the graphics card
+    card = None  # the chosen card when this view last read its scene, also if it failed there
     bl_use_preview = True; bl_use_eevee_viewport = True; bl_use_postprocess = True; bl_use_shading_nodes_custom = False; bl_use_custom_freestyle = False; bl_use_spherical_stereo = False
 
     def __init__(self, *args, **kwargs):
@@ -346,7 +348,7 @@ class TamboraRender(bpy.types.RenderEngine):
         if self.heard.get(g) == n and dna.pending(depsgraph): self.late = True; return  # another shading, of which Blender tells before it brings its scene up to date (view3d_main_region_listener): what was deleted is still in there. It calls again when that is done
         self.heard[g] = n; self.late = False
         try:
-            s = self._open('view', depsgraph.scene); ex = s.exporter; first = self.view_state is None; vs = self.view_state = self.view_state or ViewState(); sh = context.space_data.shading
+            self.card = chosen_card(); s = self._open('view', depsgraph.scene); ex = s.exporter; first = self.view_state is None; vs = self.view_state = self.view_state or ViewState(); sh = context.space_data.shading
             rendered = sh.type == 'RENDERED'; ex.use_lights = sh.use_scene_lights_render if rendered else sh.use_scene_lights; ex.use_sums = False; ex.hair_shape = hair_shape(depsgraph.scene)
             updated = None if first else Exporter.changes(depsgraph); warn = Warnings(); options = (ex.use_lights, ex.hair_shape)
             if options != vs.options: updated = None; vs.options = options
@@ -370,6 +372,7 @@ class TamboraRender(bpy.types.RenderEngine):
         self.box.reading = None; s = self.session; ex = s.exporter; full, studio, rays = vs.note
         if studio: ex.warn.add('Studio lights are not supported in the viewport: the scene world is used')
         if rays and not s.ctx.ray_query: ex.warn.add(NO_RT)
+        for l in s.ctx.notes(): ex.warn.note(l)
         self._warnings(ex.warn); vs.dirty |= ex.touched; vs.stopped = 0; self.error = None; last_view.clear(); last_view.update(ex.stats, full=full); return True
 
     def _view_fail(self, e):
@@ -381,8 +384,10 @@ class TamboraRender(bpy.types.RenderEngine):
         self._release(); self.view_state = None
 
     def view_draw(self, context, depsgraph):
+        if not self.off and self.card not in (None, chosen_card()): self._release(); self.view_state = None; return self.view_update(context, depsgraph)  # another graphics card was chosen
         if self.session is None or self.view_state is None: return
-        try: self._view_draw(context, depsgraph)
+        try:
+            self._view_draw(context, depsgraph)
         except Exception as e: self._view_fail(e)
 
     def _view_draw(self, context, dg):

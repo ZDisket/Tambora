@@ -130,6 +130,7 @@ class TAMBORA_RENDER_PT_performance(_Base, Panel):
         c = l.column(); c.prop(r, 'use_persistent_data', text='Persistent Data'); c.prop(t, 'reuse_assets'); c.prop(t, 'use_persistent_gpu'); c.prop(r, 'preview_pixel_size', text='Viewport Pixel Size'); c.prop(t, 'use_adaptive_resolution'); c = l.column(heading='Debug'); c.prop(t, 'force_no_rt'); c.prop(t, 'validation')
         from . import shaders
         c = l.column(); p = shaders.prefs()
+        shaders.draw_card(c)
         if p is not None: c.prop(p, 'background_shaders')
         shaders.draw_status(c)
 

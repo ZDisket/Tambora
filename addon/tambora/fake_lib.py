@@ -47,7 +47,7 @@ class FakeLib:
             try:
                 if name in self.fail: raise self.fail[name]
                 if impl is None: raise Bad(f'{name} is not implemented by the recording library')
-                if args and name not in ('tbCreate', 'tbDestroy', 'tbLastError', 'tbShadersFloor', 'tbHashBuffers', 'tbNodeTreeKey', 'tbMeshIslands', 'tbMeshPointiness'):
+                if args and name not in ('tbCreate', 'tbCards', 'tbDestroy', 'tbLastError', 'tbShadersFloor', 'tbHashBuffers', 'tbNodeTreeKey', 'tbMeshIslands', 'tbMeshPointiness'):
                     s = self.scenes.get(val(args[0])); need(s is not None, f'{name}: invalid context'); s.calls.append(name); self.last = self.last if name in ('tbGetInfo', 'tbResetScene', 'tbRecycleScene') or name.startswith('tbShaders') else s  # what is done to the empty scene that follows does not end a recording
                     if threading.current_thread() is not s.__dict__.setdefault('busy', threading.current_thread()): raise Bad('context used from two threads at once')
                     try: impl(s, *args[1:])
@@ -79,6 +79,9 @@ class FakeLib:
                 m = old.get(i)
                 if m is None or old is scene.meshes and (m.get('grids') or m['next'] is not None or m['flags'] & 1) or old is scene.images and m['depth'] > 1: ids[k] = NONE
                 else: to[i] = m
+    def _tbCards(self, out, count):
+        have = getattr(self, 'cards', [('00' * 16, 'Recording device')]); n = obj(count); room, n.value = n.value, len(have)  # a test sets others
+        for c, (i, name) in zip(out or (), have[:room]): need(c.structSize == C.sizeof(c), 'tbCard: structSize'); c.id, c.name, c.vram, c.rayQuery = i.encode(), name.encode(), 32 << 30, 1
     def _tbDestroy(self, h): need(self.scenes.pop(val(h), None) is not None, 'double free')
     # startup: tbInfo.starting while the 3D view asks for denoiser 10. A test sets 1 (loading), then 2 (ready); the next render makes it 0
     def _tbGetInfo(self, s, i):

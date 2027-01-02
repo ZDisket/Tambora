@@ -14,10 +14,13 @@
 #include "graph.h"
 #include "shared/types.h"
 #include <algorithm>
+#include <cctype>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <string_view>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -88,10 +91,22 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL onDebug(VkDebugUtilsMessageSeverityFlagBit
 // The function pointers are shared by all devices of the process. The driver's own fit each of them, but with validation a layer sits between: a device without it (the background shader compiler's)
 // must not replace them, or the layer's wrapped handles reach the driver and the debug functions are gone. Those of the validated device go through the loader, which looks at the device: they fit both.
 static std::atomic<bool> layered{false};
-void Gpu::createInstance(const Options& o) {
-    if (o.validation) layered = true;
+// The same with more than one card: the functions of one driver do not fit the devices of another, and a render can go on with one card while the 3D view moves to the next.
+static std::atomic<bool> several{false};
+static VkApplicationInfo appInfo() { VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO}; ai.pApplicationName = "Tambora"; ai.pEngineName = "Tambora"; ai.apiVersion = VK_API_VERSION_1_3; return ai; }
+static void loadVulkan() {
     if (volkInitialize() != VK_SUCCESS) throw Error(Err::NoDevice, "no Vulkan loader found; install a GPU driver with Vulkan 1.3 support");
     if (volkGetInstanceVersion() < VK_API_VERSION_1_3) throw Error(Err::NoDevice, "the Vulkan loader is older than 1.3");
+}
+// One empty instance lives as long as the process: without it every context unloads and reloads the driver, and at the 27th time libnvidia-tls.so finds no room in the static TLS block of the process (VkResult -9, "Found no drivers")
+static VkInstance lastingInstance() {
+    static std::mutex m; static VkInstance keep = VK_NULL_HANDLE; std::lock_guard<std::mutex> l(m); const VkApplicationInfo ai = appInfo(); VkInstanceCreateInfo k{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; k.pApplicationInfo = &ai;
+    if (!keep && vkCreateInstance(&k, nullptr, &keep) == VK_SUCCESS) { volkLoadInstanceOnly(keep); uint32_t n = 0; vkEnumeratePhysicalDevices(keep, &n, nullptr); }
+    return keep;
+}
+void Gpu::createInstance(const Options& o) {
+    if (o.validation) layered = true;
+    loadVulkan();
     uint32_t n = 0;
     vkEnumerateInstanceLayerProperties(&n, nullptr);
     std::vector<VkLayerProperties> layers(n);
@@ -99,8 +114,7 @@ void Gpu::createInstance(const Options& o) {
     const char* vvl = "VK_LAYER_KHRONOS_validation";
     bool have = std::any_of(layers.begin(), layers.end(), [&](auto& l) { return !std::strcmp(l.layerName, vvl); });
     if (o.validation && !have) throw Error(Err::Generic, "validation requested but VK_LAYER_KHRONOS_validation is not installed (set VK_LAYER_PATH)");
-    VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    ai.pApplicationName = "Tambora"; ai.pEngineName = "Tambora"; ai.apiVersion = VK_API_VERSION_1_3;
+    const VkApplicationInfo ai = appInfo();
     std::vector<const char*> exts;
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &ai;
@@ -119,10 +133,7 @@ void Gpu::createInstance(const Options& o) {
         ci.enabledLayerCount = 1; ci.ppEnabledLayerNames = &vvl; ci.pNext = &lsi;
     }
     ci.enabledExtensionCount = (uint32_t)exts.size(); ci.ppEnabledExtensionNames = exts.data();
-    { // One empty instance lives as long as the process: without it every context unloads and reloads the driver, and at the 27th time libnvidia-tls.so finds no room in the static TLS block of the process (VkResult -9, "Found no drivers")
-        static VkInstance keep = VK_NULL_HANDLE; VkInstanceCreateInfo k{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; k.pApplicationInfo = ci.pApplicationInfo;
-        if (!keep && vkCreateInstance(&k, nullptr, &keep) == VK_SUCCESS) { volkLoadInstanceOnly(keep); uint32_t n = 0; vkEnumeratePhysicalDevices(keep, &n, nullptr); }
-    }
+    lastingInstance();
     VKC(vkCreateInstance(&ci, nullptr, &inst));
     if (o.validation || !layered) volkLoadInstanceOnly(inst);
     if (o.validation) VKC(vkCreateDebugUtilsMessengerEXT(inst, &mi, nullptr, &messenger_));
@@ -132,30 +143,52 @@ static bool hasExt(const std::vector<VkExtensionProperties>& v, const char* n) {
     return std::any_of(v.begin(), v.end(), [&](auto& e) { return !std::strcmp(e.extensionName, n); });
 }
 
-void Gpu::createDevice(const Options& o) {
-    uint32_t n = 0;
-    vkEnumeratePhysicalDevices(inst, &n, nullptr);
-    std::vector<VkPhysicalDevice> pds(n);
-    vkEnumeratePhysicalDevices(inst, &n, pds.data());
-    if (!n) throw Error(Err::NoDevice, "no Vulkan device found");
-    // rank: ray query first, then discrete, then VRAM
-    auto exts = [&](VkPhysicalDevice p) { uint32_t k = 0; vkEnumerateDeviceExtensionProperties(p, nullptr, &k, nullptr);
-        std::vector<VkExtensionProperties> e(k); vkEnumerateDeviceExtensionProperties(p, nullptr, &k, e.data()); return e; };
-    int best = -1; double bestScore = -1;
-    for (uint32_t i = 0; i < n; i++) {
-        VkPhysicalDeviceProperties p; vkGetPhysicalDeviceProperties(pds[i], &p);
-        if (p.apiVersion < VK_API_VERSION_1_3) continue;
-        VkPhysicalDeviceMemoryProperties m; vkGetPhysicalDeviceMemoryProperties(pds[i], &m);
-        double vram = 0; for (uint32_t h = 0; h < m.memoryHeapCount; h++) if (m.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) vram = std::max(vram, (double)m.memoryHeaps[h].size);
-        auto e = exts(pds[i]);
-        double s = vram / 1e12 + (hasExt(e, "VK_KHR_ray_query") && hasExt(e, "VK_KHR_acceleration_structure") ? 100 : 0) +
-                   (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 10 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 5 : 0);
-        if (o.device >= 0 ? (int)i == o.device : s > bestScore) { best = (int)i; bestScore = s; }
+static std::vector<VkExtensionProperties> extensions(VkPhysicalDevice p) {
+    uint32_t k = 0; vkEnumerateDeviceExtensionProperties(p, nullptr, &k, nullptr); std::vector<VkExtensionProperties> e(k); vkEnumerateDeviceExtensionProperties(p, nullptr, &k, e.data()); return e;
+}
+static std::vector<Gpu::Card> cardsOf(VkInstance inst) {
+    uint32_t n = 0; vkEnumeratePhysicalDevices(inst, &n, nullptr); std::vector<VkPhysicalDevice> pds(n); vkEnumeratePhysicalDevices(inst, &n, pds.data()); pds.resize(n); std::vector<Gpu::Card> out;
+    for (VkPhysicalDevice d : pds) {
+        Gpu::Card c{d, {}, {}, 0, false, false}; vkGetPhysicalDeviceProperties(d, &c.props); c.usable = c.props.apiVersion >= VK_API_VERSION_1_3;
+        if (c.usable) {
+            VkPhysicalDeviceIDProperties ids{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES}; VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &ids, {}}; vkGetPhysicalDeviceProperties2(d, &p2);
+            for (uint8_t x : ids.deviceUUID) { char t[3]; std::snprintf(t, sizeof t, "%02x", x); c.id += t; }
+            VkPhysicalDeviceMemoryProperties m; vkGetPhysicalDeviceMemoryProperties(d, &m);
+            for (uint32_t h = 0; h < m.memoryHeapCount; h++) if (m.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) c.vram = std::max<uint64_t>(c.vram, m.memoryHeaps[h].size);
+            const auto e = extensions(d); c.rayQuery = hasExt(e, "VK_KHR_ray_query") && hasExt(e, "VK_KHR_acceleration_structure");
+        }
+        out.push_back(std::move(c));
     }
-    if (best < 0) throw Error(Err::NoDevice, "no GPU with Vulkan 1.3 support found");
-    phys = pds[best];
+    return out;
+}
+std::vector<Gpu::Card> Gpu::cards() { loadVulkan(); const VkInstance i = lastingInstance(); if (!i) throw Error(Err::NoDevice, "no Vulkan driver found"); return cardsOf(i); }
+
+// Which card: the number the caller names, else TAMBORA_DEVICE (a number in the order of the driver or a part of the name; "3070" is a name unless there are that many cards),
+// else the one chosen in the preferences, else the best: ray query first, then discrete, then VRAM. lost: the chosen one is not there
+static int pickCard(const std::vector<Gpu::Card>& all, const Gpu::Options& o, bool& lost) {
+    const char* v = o.device < 0 ? std::getenv("TAMBORA_DEVICE") : nullptr; const std::string want = v ? v : ""; int number = o.device; lost = false;
+    if (!want.empty() && want.size() < 10 && std::all_of(want.begin(), want.end(), [](unsigned char c) { return std::isdigit(c); }) && std::stoul(want) < all.size()) number = std::stoi(want);
+    auto named = [&](std::string_view name) { return std::search(name.begin(), name.end(), want.begin(), want.end(), [](unsigned char x, unsigned char y) { return std::tolower(x) == std::tolower(y); }) != name.end(); };
+    if (number < 0 && want.empty() && !o.card.empty()) { for (size_t i = 0; i < all.size(); i++) if (all[i].usable && all[i].id == o.card) return (int)i; lost = true; }
+    int best = -1; double bestScore = -1; std::string found;
+    for (size_t i = 0; i < all.size(); i++) {
+        const auto& c = all[i]; found += (i ? ", " : "") + std::to_string(i) + " = " + c.props.deviceName;
+        if (!c.usable || (number >= 0 ? (int)i != number : !want.empty() && !named(c.props.deviceName))) continue;
+        const double s = c.vram / 1e12 + (c.rayQuery ? 100 : 0) + (c.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 10 : c.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 5 : 0);
+        if (s > bestScore) { best = (int)i; bestScore = s; }
+    }
+    if (best < 0 && !want.empty()) throw Error(Err::BadArgument, "TAMBORA_DEVICE=" + want + " fits no graphics card with Vulkan 1.3. Found: " + found);
+    if (best < 0) throw Error(Err::NoDevice, all.empty() ? "no Vulkan device found" : "no GPU with Vulkan 1.3 support found");
+    return best;
+}
+
+void Gpu::createDevice(const Options& o) {
+    const auto all = cardsOf(inst); if (std::count_if(all.begin(), all.end(), [](const Card& c) { return c.usable; }) > 1) several = true;
+    bool lost = false; const Card& card = all[pickCard(all, o, lost)];
+    if (lost) note(std::string("The graphics card chosen in the preferences was not found: ") + card.props.deviceName + " is used");
+    phys = card.device;
     vkGetPhysicalDeviceProperties(phys, &props);
-    auto ep = exts(phys);
+    auto ep = extensions(phys);
 
     uint32_t qn = 0; vkGetPhysicalDeviceQueueFamilyProperties(phys, &qn, nullptr);
     std::vector<VkQueueFamilyProperties> qf(qn); vkGetPhysicalDeviceQueueFamilyProperties(phys, &qn, qf.data());
@@ -255,7 +288,7 @@ void Gpu::createDevice(const Options& o) {
     dc.queueCreateInfoCount = vfam == UINT32_MAX ? 1 : 2; dc.pQueueCreateInfos = qi; dc.enabledExtensionCount = (uint32_t)de.size(); dc.ppEnabledExtensionNames = de.data();
     VkResult made; for (int t = 0; (made = vkCreateDevice(phys, &dc, nullptr, &dev)) == VK_ERROR_INITIALIZATION_FAILED && t < 8; t++) std::this_thread::sleep_for(std::chrono::milliseconds(250)); // the driver refuses for a moment while many processes create devices
     VKC(made);
-    if (o.validation) volkLoadInstance(inst); else if (!layered) volkLoadDevice(dev);
+    if (o.validation || (several && !layered)) volkLoadInstance(inst); else if (!layered) volkLoadDevice(dev);
     vkGetDeviceQueue(dev, qfam, 0, &queue); if (qi[0].queueCount > 1) vkGetDeviceQueue(dev, qfam, 1, &sideQueue); if (vfam != UINT32_MAX) vkGetDeviceQueue(dev, vfam, 0, &vqueue);
 
     VkPhysicalDeviceAccelerationStructurePropertiesKHR asp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
