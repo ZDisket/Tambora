@@ -4,7 +4,7 @@ Tambora 0.1.5. If you run into something that is not listed here, please [open a
 
 ## Not tested yet
 
-- **AMD and Intel cards.** Nearly everything was tested on NVIDIA. One user reports that Tambora works on a Radeon RX 7900 XTX. Nobody has told us about an Intel card yet.
+- **Intel cards.** Nobody has told us yet whether Tambora works on one. NVIDIA is tested, and users run it on AMD cards such as the Radeon RX 7900 XTX.
 - **This version on a real Windows PC.** Earlier versions ran on Windows with an RTX 3080 Ti. This one was tried with the Windows version of Blender under Wine on Linux.
 - Several monitors and high-resolution (HiDPI) displays.
 
