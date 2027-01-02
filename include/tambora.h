@@ -17,7 +17,8 @@ extern "C" {
 typedef struct tbContext tbContext;
 typedef int32_t tbResult; /* 0 ok, 1 generic, 2 out of memory, 3 device lost, 4 no device, 5 bad argument, 6 cancelled, 7 not ready: shaders are still being compiled (only with tbSettings.flags bit 31, see tbPrepareView) */
 
-typedef struct { uint32_t structSize, validation, forceNoRayTracing; int32_t device; const char* cacheDir; } tbCreateInfo;
+typedef struct { uint32_t structSize, validation, forceNoRayTracing; int32_t device; const char* cacheDir; const char* card; } tbCreateInfo; /* card: tbCard.id of the one to use, null or empty: the library chooses. TAMBORA_DEVICE goes before it, device (0 or more) before both */
+typedef struct { uint32_t structSize, rayQuery; uint64_t vram; char name[256], id[36]; } tbCard; /* id: 32 hex digits, the same after a restart */
 typedef struct { uint32_t structSize, apiVersion, rayQuery, validationErrors; char device[256], driver[256]; uint64_t vramUsed, vramTotal, vramAllocated, vramPeak;
     uint32_t historyAge; /* real time (tiers 1 and 2): frames in the temporal history that the render begun last builds on. 0: it starts from nothing, whatever resetHistory said
                                  (the scene changed in a way the history does not survive): let it settle as a first frame */
@@ -29,6 +30,8 @@ typedef struct { uint32_t structSize, apiVersion, rayQuery, validationErrors; ch
 
 TB_EXPORT tbResult tbCreate(const tbCreateInfo* ci, tbContext** out);
 TB_EXPORT void tbDestroy(tbContext* c);
+/* The graphics cards that can be used, without a context. count: room in `out`, then how many there are. */
+TB_EXPORT tbResult tbCards(tbCard* out, uint32_t* count);
 /* Discard the entire scene, all IDs, histories and results. The device and compiled pipelines stay available. */
 TB_EXPORT tbResult tbResetScene(tbContext* c);
 /* The same, but the listed meshes and images move into the new, otherwise empty scene under their old ids: geometry with its acceleration structure and

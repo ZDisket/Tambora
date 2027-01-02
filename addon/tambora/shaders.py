@@ -13,7 +13,7 @@ import atexit, sys, threading, time, hashlib
 from collections import deque
 import ctypes as C
 import bpy
-from . import binding as B
+from . import binding as B, context
 from .util import NONE, uid
 
 PRIO_EDIT, PRIO_FINAL, PRIO_LIVE = 2, 3, 4
@@ -49,14 +49,12 @@ S = _State()
 # the context ------------------------------------------------------------------------------------------------------------------
 def _with_ctx(fn):
     """Runs fn(ctx) now when the context exists, else after it was made on another thread (making a device takes a moment)."""
-    from .context import Context, cache_dir
-
     def submit(c, request):
         try: request(c)
         except B.TamboraError as e: S.failed = str(e); S.sent = None
 
-    def make(path):
-        try: c = Context(cache=path)
+    def make(path, card):
+        try: c = context.Context(card=card, cache=path)
         except Exception as e:
             with S.lock:
                 S.failed = str(e); S.sent = None; S.making = False; S.todo.clear()
@@ -72,10 +70,10 @@ def _with_ctx(fn):
         if S.making: return
         S.making = True
         if MAIN_THREAD_DEVICE:
-            make(cache_dir()); _poll_soon(); return
+            make(context.cache_dir(), context.chosen_card()); _poll_soon(); return
         try:
-            # Blender's user_resource must be queried on the main thread.
-            S.worker = threading.Thread(target=make, args=(cache_dir(),), name='tambora shaders', daemon=True)
+            # Blender's user_resource and preferences must be queried on the main thread.
+            S.worker = threading.Thread(target=make, args=(context.cache_dir(), context.chosen_card()), name='tambora shaders', daemon=True)
             S.worker.start()
         except Exception as e:
             S.failed = str(e); S.sent = S.worker = None; S.making = False; S.todo.clear()
@@ -438,11 +436,46 @@ class TAMBORA_OT_prepare_shaders(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _card_items(self, _):
+    """Blender does not keep the texts: they live in the list of the function."""
+    found = context.cards(); names = [c[1] for c in found]; best = 'Tambora takes the ray tracing card with the most memory'
+    items = [('AUTO', 'Automatic', best)] + [(i, f'{n} ({names[:k].count(n) + 1})' if names.count(n) > 1 else n, f'{v / 2 ** 30:.0f} GB of video memory' + ('' if rt else ', no ray tracing: only the Raster quality')) for k, (i, n, v, rt) in enumerate(found)]
+    if self.card and self.card not in [c[0] for c in found]: items.append((self.card, 'Card Not Found', f'The chosen card is not in this computer any more. {best}'))
+    _card_items.kept = [(*t, k) for k, t in enumerate(items)]; return _card_items.kept
+
+
+def _card_get(self): return next((t[3] for t in _card_items(self, None) if t[0] == self.card), 0)
+
+
+def _card_set(self, n): t = _card_items(self, None)[n]; self.card = '' if n == 0 else t[0]
+
+
+def _card_changed(self, _):
+    """What is idle goes, with its video memory; a 3D view sees at its next redraw that it is on the wrong card (engine.view_draw)."""
+    context.drop()
+    with S.lock: c, S.ctx, S.sent, S.status = S.ctx, None, None, None
+    if c is not None: c.close()
+    _redraw()
+    for w in bpy.context.window_manager.windows:
+        for a in w.screen.areas:
+            if a.type == 'VIEW_3D': a.tag_redraw()
+
+
+def draw_card(layout):
+    """Only where there is something to choose."""
+    import os; p = prefs(); forced = os.environ.get('TAMBORA_DEVICE')
+    if p is None or len(context.cards()) < 2 and not p.card: return
+    c = layout.column(); r = c.row(); r.enabled = not forced; r.prop(p, 'graphics_card')
+    if forced: c.label(text=f'Set by TAMBORA_DEVICE: {forced}', icon='INFO')
+
+
 class TamboraPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
+    card: bpy.props.StringProperty(options={'HIDDEN'}, update=_card_changed)  # tbCard.id: the order of the cards can change
+    graphics_card: bpy.props.EnumProperty(name='Graphics Card', items=_card_items, get=_card_get, set=_card_set, description='The card that Tambora renders with, in the viewport and in final renders')
     background_shaders: bpy.props.BoolProperty(name='Prepare Shaders in the Background', default=True, description='Compile shaders while you work, so that renders and the viewport do not wait for them. Uses a few processor cores at low priority')
     def draw(self, context):
-        l = self.layout; l.prop(self, 'background_shaders'); draw_status(l)
+        l = self.layout; draw_card(l); l.prop(self, 'background_shaders'); draw_status(l)
         l.label(text='Without a window: blender -b --python-expr "import bpy; bpy.ops.tambora.prepare_shaders(wait=True)"')
 
 

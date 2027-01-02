@@ -87,7 +87,9 @@ struct GpuTurn { GpuTurn(); ~GpuTurn(); GpuTurn(const GpuTurn&) = delete; void s
 class ShaderStore;
 class Gpu {
 public:
-    struct Options { bool validation = false; bool forceNoRayTracing = false; int device = -1; std::string cacheDir; };
+    struct Options { bool validation = false; bool forceNoRayTracing = false; int device = -1; std::string cacheDir, card; }; // card: see tbCreateInfo
+    struct Card { VkPhysicalDevice device; VkPhysicalDeviceProperties props; std::string id; uint64_t vram; bool rayQuery, usable; }; // usable: has Vulkan 1.3
+    static std::vector<Card> cards(); // in the order of the driver
     explicit Gpu(const Options& o);
     ~Gpu();
     Gpu(const Gpu&) = delete;

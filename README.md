@@ -140,8 +140,9 @@ Press **F12** for a picture, or switch the viewport to **Rendered**. The first r
 
 ### More than one graphics card
 
-Tambora takes the ray tracing card with the most memory. To choose another one, set the variable `TAMBORA_DEVICE` before you start Blender, to a part of the card's name or to its number (0, 1, ...).
-To render an animation on two cards, start one Blender for each and give each its own frames:
+Tambora takes the ray tracing card with the most memory. To choose another one, use **Graphics Card** in **Render Properties > Performance** or in the preferences of the add-on. It is there when the computer has more than one.
+
+To render an animation on two cards, start one Blender for each and give each its own frames. The variable `TAMBORA_DEVICE`, a part of the card's name or its number (0, 1, ...), goes before the preferences:
 
 ```sh
 TAMBORA_DEVICE=3090 blender -b scene.blend -s 1 -e 250 -j 2 -a

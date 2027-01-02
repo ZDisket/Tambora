@@ -35,11 +35,21 @@ tbResult tbCreate(const tbCreateInfo* ci, tbContext** out) {
     return guard([&] {
         check(ci); *out = nullptr;
         tb::Gpu::Options o; o.validation = ci->validation || [] { const char* v = std::getenv("TAMBORA_VALIDATION"); return v && *v && *v != '0'; }(); // the variable: tests turn it on inside Blender
-        o.forceNoRayTracing = ci->forceNoRayTracing; o.device = ci->device; o.cacheDir = ci->cacheDir ? ci->cacheDir : "";
+        o.forceNoRayTracing = ci->forceNoRayTracing; o.device = ci->device; o.cacheDir = ci->cacheDir ? ci->cacheDir : ""; o.card = ci->card ? ci->card : "";
         *out = new tbContext(o);
     });
 }
 void tbDestroy(tbContext* c) { guard([&] { delete c; }); }
+tbResult tbCards(tbCard* out, uint32_t* count) {
+    return guard([&] {
+        if (!count || (*count && !out)) throw tb::Error(tb::Err::BadArgument, "null pointer");
+        const uint32_t room = *count; *count = 0;
+        for (const auto& c : tb::Gpu::cards()) if (c.usable) {
+            if (*count < room) { tbCard& t = out[*count]; check(&t); t.rayQuery = c.rayQuery; t.vram = c.vram; std::snprintf(t.name, sizeof t.name, "%s", c.props.deviceName); std::snprintf(t.id, sizeof t.id, "%s", c.id.c_str()); }
+            ++*count;
+        }
+    });
+}
 tbResult tbResetScene(tbContext* c) { return tbRecycleScene(c, nullptr, 0, nullptr, 0); }
 tbResult tbRecycleScene(tbContext* c, uint32_t* meshes, uint32_t meshCount, uint32_t* images, uint32_t imageCount) {
     return guardC(c, [&] {

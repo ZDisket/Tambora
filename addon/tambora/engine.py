@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 import numpy as np
 import bpy
 from . import binding as B, context, hostmem, passes, preview, properties, sequence, viewport
+from .context import chosen_card  # `context` is Blender's in the methods of the view
 from .export import Exporter, camera, dna, geometry, images
 from .util import NONE, Warnings, get
 
@@ -27,10 +28,10 @@ def message(e):
 class Session:
     """A native context together with the exporter that mirrors a scene into it."""
     losses = 0  # how often this Blender has lost the graphics card: each time every session of the process is over (checkLost in src/core/gpu.h)
-    def __init__(self, no_rt, validation):
-        self.born = Session.losses; self.options = no_rt, validation; self.exporter = None
+    def __init__(self, no_rt, validation, card):
+        self.born = Session.losses; self.options = no_rt, validation, card; self.exporter = None
         # The device is made beside the reading of the scene, but on Windows not beside Blender's main thread: see MAIN_THREAD_DEVICE in shaders.py
-        self.ctx = context.Context(no_rt, validation, soon=sys.platform != 'win32' or threading.current_thread() is not threading.main_thread()); self.exporter = Exporter(self.ctx); self.broken = False; self.frame = None  # frame: last real time picture of an animation, its history goes on
+        self.ctx = context.Context(no_rt, validation, card, soon=sys.platform != 'win32' or threading.current_thread() is not threading.main_thread()); self.exporter = Exporter(self.ctx); self.broken = False; self.frame = None  # frame: last real time picture of an animation, its history goes on
     def close(self, leaving=False): self.ctx.close(leaving)
     @property
     def gone(self): return self.born != Session.losses
@@ -55,7 +56,7 @@ class Session:
 
 
 def open_session(role, scene):
-    t = scene.tambora; opt = t.force_no_rt, t.validation
+    t = scene.tambora; opt = t.force_no_rt, t.validation, context.chosen_card()
     def make():
         if role == 'final': return context.acquire('idle', lambda: Session(*opt))
         if role == 'view':
@@ -382,7 +383,9 @@ class TamboraRender(bpy.types.RenderEngine):
 
     def view_draw(self, context, depsgraph):
         if self.session is None or self.view_state is None: return
-        try: self._view_draw(context, depsgraph)
+        try:
+            if self.session.options[2] != chosen_card(): self._release(); self.view_state = None; return self.view_update(context, depsgraph)  # another graphics card was chosen
+            self._view_draw(context, depsgraph)
         except Exception as e: self._view_fail(e)
 
     def _view_draw(self, context, dg):

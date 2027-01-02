@@ -13,17 +13,17 @@ def addr(a): return None if a is None else a.ctypes.data
 class Context:
     """Thin typed wrapper over tbContext. Arrays are only referenced during the call (the library copies)."""
     job = None  # the device in the making, see `soon`
-    def __init__(self, no_rt=False, validation=False, *, cache=None, soon=False):
+    def __init__(self, no_rt=False, validation=False, card='', *, cache=None, soon=False):
         """soon: the device (0.7 s) is made on another thread. Whoever needs it before it is there waits, and gets the error if there will be none; `ready` waits politely."""
         self._cache = (cache_dir() if cache is None else cache).encode()
-        if not soon: self._make(no_rt, validation); return
-        self.job = Future(); threading.Thread(target=self._make_soon, args=(self.job, no_rt, validation), name='tambora-device').start()
+        if not soon: self._make(no_rt, validation, card); return
+        self.job = Future(); threading.Thread(target=self._make_soon, args=(self.job, no_rt, validation, card), name='tambora-device').start()
     def _make_soon(self, job, *args):
         try: self._make(*args)
         except BaseException as e: job.set_exception(e)
         else: job.set_result(None)
-    def _make(self, no_rt, validation):
-        h = C.c_void_p(); ci = B.make('tbCreateInfo', validation=int(validation), forceNoRayTracing=int(no_rt), device=-1, cacheDir=self._cache)
+    def _make(self, no_rt, validation, card):
+        h = C.c_void_p(); ci = B.make('tbCreateInfo', validation=int(validation), forceNoRayTracing=int(no_rt), device=-1, cacheDir=self._cache, card=card.encode())
         B.call('tbCreate', C.byref(ci), C.byref(h)); i = B.make('tbInfo'); B.call('tbGetInfo', h, C.byref(i))
         if i.apiVersion != B.API_VERSION: B.lib().tbDestroy(h); raise B.TamboraError(5, f'library API {i.apiVersion}, add-on expects {B.API_VERSION}: reinstall the add-on')
         # Timing each dispatch forces the driver to write and read thousands
@@ -152,6 +152,26 @@ class Context:
         n = len(wanted); ids, ch = (np.array(x, np.uint32) for x in zip(*wanted)); data, st = (C.c_void_p * n)(), (C.c_int32 * n)()
         B.call('tbReadPasses', self.h, C.c_uint32(n), C.c_void_p(ids.ctypes.data), C.c_void_p(ch.ctypes.data), data, st)
         return [B.TamboraError(st[i], '') if st[i] else np.frombuffer((C.c_char * (width * height * wanted[i][1] * 4)).from_address(data[i]), np.float32) if data[i] else 0 for i in range(n)]
+
+
+def chosen_card():
+    """The card chosen in the preferences (tbCard.id), empty: Automatic. Not on threads of our own."""
+    import bpy; a = bpy.context.preferences.addons.get(__package__); return a.preferences.card if a is not None else ''
+
+
+_cards = None
+
+def cards():
+    """(id, name, bytes of video memory, ray tracing) per graphics card, asked for once; empty when there is none or the library does not load."""
+    global _cards
+    if _cards is None:
+        _cards = []
+        try:
+            n = C.c_uint32(); B.call('tbCards', None, C.byref(n)); a = (B.tbCard * n.value)()
+            for c in a: c.structSize = C.sizeof(c)
+            B.call('tbCards', a, C.byref(n)); _cards = [(c.id.decode(), c.name.decode('utf-8', 'replace'), c.vram, bool(c.rayQuery)) for c in a[:n.value]]
+        except (B.TamboraError, OSError) as e: print('Tambora: the graphics cards cannot be listed:', e)
+    return _cards
 
 
 def cache_dir():
