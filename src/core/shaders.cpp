@@ -74,6 +74,7 @@ std::string PipeDesc::key() const {
     std::string k = graphics ? gfx.vert + "|" + gfx.frag : shader; for (uint32_t v : values()) k += "/" + std::to_string(v);
     if (graphics) { k += "|"; for (VkFormat f : gfx.color) k += std::to_string((int)f) + ","; k += std::to_string((int)gfx.depth) + "," + std::to_string((int)gfx.depthOp) + "," + std::to_string(gfx.depthWrite) + std::to_string(gfx.depthClamp) + std::to_string(gfx.tint) + "," + std::to_string(gfx.cull) + "," + std::to_string(gfx.biasConst) + "," + std::to_string(gfx.biasSlope); }
     if (wholeSubgroups) k += "|sg" + std::to_string(wholeSubgroups);
+    if (reqSubgroup) k += "|rsg" + std::to_string(reqSubgroup);
     return k;
 }
 uint64_t PipeDesc::hash() const {
@@ -88,7 +89,7 @@ static constexpr uint32_t kMagic = 0x31504254; // "TBP1"
 static fs::path u8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
 static std::string hex(uint64_t h) { char b[17]; std::snprintf(b, sizeof b, "%016llx", (unsigned long long)h); return b; }
 
-struct Device { VkDevice dev; VkPipelineLayout layout; fs::path dir; uint32_t vendor, device; uint8_t uuid[VK_UUID_SIZE]; bool named = false, control = false; };
+struct Device { VkDevice dev; VkPipelineLayout layout; fs::path dir; uint32_t vendor, device; uint8_t uuid[VK_UUID_SIZE]; bool named = false, control = false, wave32 = false; };
 static std::vector<char> readFile(const Device& d, const fs::path& p) {
     std::vector<char> b; FILE* f = nullptr;
 #ifdef _WIN32
@@ -161,8 +162,10 @@ static VkShaderModule moduleOf(const Device& d, const std::string& n) { const Sp
 static VkResult create(const Device& dv, const PipeDesc& d, VkPipelineCache cache, VkPipeline* out, VkPipelineCreateFlags flags) {
     if (!d.graphics) {
         SpecInfo sp(d.spec); VkShaderModule m = moduleOf(dv, d.shader); VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", &sp.i}; ci.layout = dv.layout; ci.flags = flags; VkPipelineShaderStageRequiredSubgroupSizeCreateInfo size{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, nullptr, d.wholeSubgroups};
-        if (d.wholeSubgroups) ci.stage.flags = VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT; if (d.wholeSubgroups > 1) ci.stage.pNext = &size;
+        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", &sp.i}; ci.layout = dv.layout; ci.flags = flags;
+        VkPipelineShaderStageRequiredSubgroupSizeCreateInfo size{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, nullptr, d.wholeSubgroups > 1 ? d.wholeSubgroups : d.reqSubgroup};
+        if (d.wholeSubgroups) { ci.stage.flags = VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT; if (d.wholeSubgroups > 1) ci.stage.pNext = &size; }
+        else if (d.reqSubgroup > 1) ci.stage.pNext = &size;
         const VkResult r = vkCreateComputePipelines(dv.dev, cache, 1, &ci, nullptr, out); vkDestroyShaderModule(dv.dev, m, nullptr);
         return r;
     }
@@ -259,7 +262,8 @@ struct ShaderStore::Shared {
     Device dv; std::mutex m; std::condition_variable cv; std::shared_ptr<std::atomic<uint64_t>> gen;
     struct Entry { PipeDesc d; uint64_t hash = 0; int state = 0; VkPipeline p = VK_NULL_HANDLE; int prio = 99; uint32_t group = 0; uint64_t order = 0; bool disk = false; }; // state 0 new, 1 queued, 2 running, 3 ready, 4 failed
     std::map<std::string, Entry> e; uint64_t order = 0; uint32_t threads = 0, running = 0, total = 0, done = 0, failed = 0, outside = 0; std::set<std::string> general, reported; int checking = -1; bool stop = false; std::vector<std::thread> pool; uint32_t general_ = 0, calm = 1, calm_ = 0; /* calm: threads for what no render waits for */ uint64_t diskBytes = 0, diskFiles = 0, writtenBefore = 0;
-    Entry& at(const PipeDesc& d) { auto [it, fresh] = e.try_emplace(d.key()); if (fresh) { it->second.d = d; it->second.hash = d.hash(); } return it->second; }
+    PipeDesc norm(PipeDesc d) const { if (dv.wave32 && !d.graphics && !d.wholeSubgroups && !d.reqSubgroup) d.reqSubgroup = 32; return d; }
+    Entry& at(const PipeDesc& in) { PipeDesc d = norm(in); auto [it, fresh] = e.try_emplace(d.key()); if (fresh) { it->second.d = d; it->second.hash = d.hash(); } return it->second; }
     bool hasFile(Entry& x) { if (!x.disk && !dv.dir.empty()) { std::error_code ec; x.disk = fs::exists(fileOf(dv, x.hash), ec); } return x.disk; } // only a yes is kept: another context may write the file
     static void work(std::shared_ptr<Shared> s);
     static void tidy(std::shared_ptr<Shared> s, fs::path root, std::u8string u); std::thread keeper;
@@ -337,6 +341,8 @@ void ShaderStore::Shared::tidy(std::shared_ptr<Shared> s, fs::path root, std::u8
 
 ShaderStore::ShaderStore(Gpu& g, const std::string& cacheDir) : s_(std::make_shared<Shared>()), gen_(std::make_shared<std::atomic<uint64_t>>(0)) {
     guardExit(); s_->writtenBefore = gWritten + gSpvWritten; s_->gen = gen_; auto& dv = s_->dv; dv.dev = g.dev; dv.layout = g.pipeLayout; dv.vendor = g.props.vendorID; dv.device = g.props.deviceID; std::memcpy(dv.uuid, g.props.pipelineCacheUUID, VK_UUID_SIZE); dv.named = g.validated(); dv.control = g.caps.cacheControl;
+    const char* noW32 = std::getenv("TAMBORA_NO_WAVE32");
+    if (g.props.vendorID == 0x1002 && g.caps.computeSubgroupControl && g.caps.minSubgroupSize <= 32 && g.caps.maxSubgroupSize >= 32 && g.caps.subgroupSize > 32 && !(noW32 && *noW32 && *noW32 != '0')) { dv.wave32 = true; logf("compute subgroup size: 32 (Wave32)"); }
     unsigned hw = std::thread::hardware_concurrency(); s_->calm = std::clamp(hw / 8, 1u, 4u); s_->threads = std::clamp(std::min(hw / 2, uint32_t(systemMemory() >> 31)), std::max(s_->calm, 2u), 12u); /* a compile takes up to ~0.5 GB: a quarter of the memory at most */ if (const char* t = std::getenv("TAMBORA_SHADER_THREADS")) s_->threads = std::clamp((unsigned)std::atoi(t), 1u, 32u), s_->calm = std::min(s_->calm, s_->threads);
     if (cacheDir.empty()) return;
     char id[96]; std::snprintf(id, sizeof id, "%08x_%08x_%08x_", g.props.vendorID, g.props.deviceID, g.props.driverVersion); std::string u = id; for (int i = 0; i < 16; i++) { /* all of it: the second half is another one for Blender with a window than for one without, and each refuses the files of the other */ std::snprintf(id, sizeof id, "%02x", g.props.pipelineCacheUUID[i]); u += id; }
@@ -348,7 +354,8 @@ uint32_t ShaderStore::threads() const { return s_->threads; }
 bool ShaderStore::running(const PipeDesc& d) { std::lock_guard<std::mutex> l(s_->m); return s_->at(d).state == 2; }
 bool ShaderStore::onDisk(const PipeDesc& d) { std::lock_guard<std::mutex> l(s_->m); auto& x = s_->at(d); return x.state == 3 || s_->hasFile(x); }
 
-VkPipeline ShaderStore::get(const PipeDesc& d) {
+VkPipeline ShaderStore::get(const PipeDesc& in) {
+    PipeDesc d = s_->norm(in);
     std::optional<Foreground> fg; // a render waits for a compile or a file
     auto& s = *s_; std::unique_lock<std::mutex> l(s.m); Shared::Entry* x = &s.at(d); const std::string key = d.key();
     for (;;) {
@@ -364,7 +371,8 @@ VkPipeline ShaderStore::get(const PipeDesc& d) {
 }
 
 bool ShaderStore::failed(const PipeDesc& d) { std::lock_guard<std::mutex> l(s_->m); return s_->at(d).state == 4; }
-VkPipeline ShaderStore::load(const PipeDesc& d) { // a file may be gone (another Blender clears the cache), damaged or refused by the driver: then the compile is still to do, and not here
+VkPipeline ShaderStore::load(const PipeDesc& in) { // a file may be gone (another Blender clears the cache), damaged or refused by the driver: then the compile is still to do, and not here
+    PipeDesc d = s_->norm(in);
     auto& s = *s_; std::unique_lock<std::mutex> l(s.m); auto& x = s.at(d); if (x.state == 3) return x.p; // (std::map entries are never erased)
     if (x.state == 2 || !s.hasFile(x)) return VK_NULL_HANDLE; const int was = x.state; x.state = 2; l.unlock();
     VkPipeline p = VK_NULL_HANDLE; { std::optional<Foreground> fg; if (!tBackground) fg.emplace(); try { p = build(s.dv, d, x.hash, nullptr, nullptr, true); } catch (...) {} }
@@ -395,9 +403,10 @@ void ShaderStore::queue(const std::vector<PipeDesc>& v, Prio p, uint32_t group) 
     auto& s = *s_; std::lock_guard<std::mutex> l(s.m); if (s.stop) return;
     if (p <= Prio::Swap && !v.empty()) gQuietFrom = std::max(gQuietFrom.load(), nowMs() + 5000); // a render or viewport asked: the general set waits
     if (s.running == 0 && std::none_of(s.e.begin(), s.e.end(), [](auto& x) { return x.second.state == 1; })) s.total = s.done = s.failed = 0; // a new batch for the status line
-    std::set<std::string> keep; for (auto& d : v) keep.insert(d.key());
+    std::set<std::string> keep; for (auto& d : v) keep.insert(s.norm(d).key());
     if (group) for (auto& [k, x] : s.e) if (x.state == 1 && x.group == group && !keep.count(k)) { x.state = 0; s.total--; } // a later edit made it useless
-    for (auto& d : v) {
+    for (auto& in : v) {
+        PipeDesc d = s.norm(in);
         auto& x = s.at(d); if (x.state == 3 || x.state == 2 || (p >= Prio::Edit && s.hasFile(x))) continue; // prepared already
         if (x.state == 1) { if ((int)p < x.prio) x.prio = (int)p; if (group) x.group = group; continue; }
         x.state = 1; x.prio = (int)p; x.group = group; x.order = s.order++; s.total++;
@@ -440,6 +449,6 @@ ShaderStore::~ShaderStore() {
     for (auto& [k, x] : s.e) if (x.p) vkDestroyPipeline(s.dv.dev, x.p, nullptr);
 }
 
-VkPipeline ShaderStore::make(const PipeDesc& d) { return build(s_->dv, d, d.hash()); }
+VkPipeline ShaderStore::make(const PipeDesc& in) { PipeDesc d = s_->norm(in); return build(s_->dv, d, d.hash()); }
 VkPipeline buildPipeline(Gpu& g, const PipeDesc& d) { if (g.shaders) return g.shaders->make(d); Device dv{g.dev, g.pipeLayout, {}, 0, 0, {}}; return build(dv, d, 0); }
 } // namespace tb

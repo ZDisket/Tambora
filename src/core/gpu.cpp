@@ -259,12 +259,15 @@ void Gpu::createDevice(const Options& o) {
     vkGetDeviceQueue(dev, qfam, 0, &queue); if (qi[0].queueCount > 1) vkGetDeviceQueue(dev, qfam, 1, &sideQueue); if (vfam != UINT32_MAX) vkGetDeviceQueue(dev, vfam, 0, &vqueue);
 
     VkPhysicalDeviceAccelerationStructurePropertiesKHR asp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
-    VkPhysicalDeviceVulkan12Properties p12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES, caps.rayQuery ? &asp : nullptr};
+    VkPhysicalDeviceVulkan13Properties p13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES, caps.rayQuery ? &asp : nullptr};
+    VkPhysicalDeviceVulkan12Properties p12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES, &p13};
     VkPhysicalDeviceVulkan11Properties p11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES, &p12};
     VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p11};
     vkGetPhysicalDeviceProperties2(phys, &p2);
     if (caps.rayQuery) caps.scratchAlign = std::max(asp.minAccelerationStructureScratchOffsetAlignment, 16u);
     caps.maxAlloc = p11.maxMemoryAllocationSize; caps.timestampPeriod = props.limits.timestampPeriod; caps.subgroupSize = p11.subgroupSize;
+    caps.minSubgroupSize = p13.minSubgroupSize; caps.maxSubgroupSize = p13.maxSubgroupSize;
+    caps.computeSubgroupControl = s13.subgroupSizeControl && (p13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT);
     std::memcpy(uuid, p11.deviceUUID, 16); luidValid = p11.deviceLUIDValid; if (luidValid) std::memcpy(luid, p11.deviceLUID, 8); caps.deviceName = props.deviceName; caps.driver = std::string(p12.driverName) + " " + p12.driverInfo;
 
     VmaVulkanFunctions vf{};

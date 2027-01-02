@@ -194,7 +194,7 @@ uint32_t Renderer::prepareView(const tbSettings& s) {
 Renderer::Plan Renderer::plan() const {
     Plan P; P.tier = set_.tier; fill(P, sc_, false); P.glass = sc_.hasRefract && (f_.flags & gpu::FR_GLASS_TINTED);
     P.live = rtLive(); P.finalRender = finalRender(); P.motion = f_.flags & gpu::FR_MOTION; P.perspective = f_.cam.type <= gpu::CAM_ORTHO;
-    P.raster = !(set_.hasDof && !P.live && f_.cam.lensRadius > 0) && P.perspective && !(P.motion && (!wholePaths() || sc_.hasFibres));
+    P.raster = !(set_.hasDof && !P.live && f_.cam.lensRadius > 0) && P.perspective && !(P.motion && (!wholePaths() || sc_.hasFibres)) && !preferPrimaryRays(P.live);
     P.emit = sc_.emitPrograms; P.lightGroups = f_.lightGroupCount; P.sss = f_.flags & gpu::FR_SSS; P.catcher = sc_.hasCatcher; P.reconstruct = reconstruct_;
     P.dataPasses = f_.dataSlot != ~0u || f_.cryptoSlot != ~0u; P.adapt = f_.adapt; P.media = sc_.hasMedia(); P.extinct = sc_.mediaExtinct; P.still = stillCache(); P.upscale = set_.antialiasing == 2 && !(set_.denoiser == 10 && oidn3Runs()); P.sharpen = set_.upscaleSharpness > 0; P.blur = set_.hasDof; P.scene = false; return P;
 }

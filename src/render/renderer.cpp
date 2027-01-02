@@ -375,7 +375,7 @@ uint32_t Renderer::waveSize(uint32_t end) const {
 
 void Renderer::pathTraceSample(uint32_t count) {
     auto R = [](const Buffer& b, Use u) { return Graph::r(b, u); }; matUsed_ = 0;
-    const bool raster = !((f_.flags & FR_MOTION) && sc_.hasFibres) && !(set_.hasDof && f_.cam.lensRadius > 0) && f_.cam.type <= CAM_ORTHO; // strands interpolate their own motion (lib/fibre.glsl), the raster does not
+    const bool raster = !((f_.flags & FR_MOTION) && sc_.hasFibres) && !(set_.hasDof && f_.cam.lensRadius > 0) && f_.cam.type <= CAM_ORTHO && !preferPrimaryRays(false); // strands interpolate their own motion (lib/fibre.glsl), the raster does not
     gr_.pass("reset queues", {R(counters_, Use::XferW)}, [=, this](VkCommandBuffer c) { vkCmdFillBuffer(c, counters_.buf, 0, 136, 0); });
     const uint32_t firstRing = ring_;
     for (uint32_t k = 0; k < count; ++k) {
