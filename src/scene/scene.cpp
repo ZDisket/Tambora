@@ -67,6 +67,7 @@ Scene::~Scene() {
     for (Buffer* b : {&bInst, &bMesh, &bMat, &bMatTable, &bCode, &bLight, &bLightLinks, &bAlias, &bEmTri, &bEmPos, &bEnvAlias, &bEnvPre, &bRemap, &bTlas, &bTlasInst, &bTlasScratch, &bObjTlas_, &bObjInst_, &bObjScratch_, &bPose_, &bRefit_, &bInstAttr_}) g.destroy(*b);
     for (auto a : objTlas_) vkDestroyAccelerationStructureKHR(g.dev, a, nullptr);
     if (envImg) { g.removeTexture(envSlot, false); envSlot = ~0u; g.destroy(envImg); }
+    for (int k = 0; k < 2; k++) if (envFor_[k]) { g.removeTexture(envSlotFor[k], false); envSlotFor[k] = ~0u; g.destroy(envFor_[k]); }
 }
 Buffer Scene::replace(Buffer& old, const void* data, size_t bytes, const char* name, VkBufferUsageFlags extra) {
     if (!old || old.size < bytes || old.size > bytes * 4 + 4096) { g.destroy(old); old = g.buffer(std::max<size_t>(bytes, 16), name, Mem::Device, extra); }
@@ -339,7 +340,7 @@ void Scene::setLights(const tbLight* in, uint32_t n, uint32_t stride) {
         d.gain = (float)i; lights.push_back(d);
     }
     std::stable_partition(lights.begin(), lights.end(), [](const Light& l) { return l.type == LIGHT_SUN; }); sunCount = 0; for (auto& l : lights) sunCount += l.type == LIGHT_SUN;
-    lightLinks_.clear(); for (auto& l : lights) { const tbLight& s = in[(size_t)l.gain]; lightLinks_.push_back(s.receivers ? s.receivers : ~0u); lightLinks_.push_back(s.blockers ? s.blockers : ~0u); l.gain = 1; }
+    lightLinks_.clear(); lampSpace_.clear(); for (auto& l : lights) { const tbLight& s = in[(size_t)l.gain]; lightLinks_.push_back(s.receivers ? s.receivers : ~0u); lightLinks_.push_back(s.blockers ? s.blockers : ~0u); lampSpace_.push_back(inverse(aff(s.matrix))); l.gain = 1; }
     lampRadiance_.clear(); for (auto& l : lights) lampRadiance_.push_back(l.radiance);
     lampInputs_.swap(next); ++lampRevision;
     lightDirty_ = tlasDirty_ = true; version++;
@@ -617,10 +618,15 @@ void Scene::commit(const Buffer& luts) {
     if (mediaDirty_) { bakeVolumes(luts); mediaDirty_ = false; }
     up.flush(); lightDirty_ = false; lap("commit: volumes");
 }
+double Scene::nearHalf(const double* eye) const {
+    std::vector<double> d; const size_t n = std::min(insts.size(), box_.size() / 6), step = n / 4096 + 1;
+    for (size_t i = 0; i < n; i += step) { const float* o = &box_[i * 6]; double q = 0; for (int k = 0; k < 3; k++) { const double e = (double(o[k]) + o[3 + k]) * 0.5 - eye[k]; q += e * e; } if (std::isfinite(q)) d.push_back(q); }
+    if (d.empty()) return 0; std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end()); return std::sqrt(d[d.size() / 2]);
+}
 
 void Scene::fill(Frame& f) const {
     f.cam = cam; f.instances = bInst.addr; f.meshes = bMesh.addr; f.materials = bMat.addr; f.matTable = bMatTable.addr; f.code = bCode.addr; f.lights = bLight.addr; f.lightLinks = bLightLinks.addr; f.worldLightGroup = world.lightGroup; f.lightAlias = bAlias.addr; f.emTris = bEmTri.addr; f.emPos = hasMotion ? 0 : bEmPos.addr; f.envAlias = bEnvAlias.addr; f.tlas = tlasAddr;
-    f.instanceCount = (uint32_t)insts.size(); f.lightCount = (uint32_t)lights.size(); f.portalCount = (uint32_t)portals.size(); f.emTriCount = emTriCount; f.sunCount = sunCount; f.aliasCount = aliasCount; f.envTex = envSlot; f.envW = envW; f.envH = envH; f.envPc = world.material < mats.size() ? mats[world.material].pcSurface : ~0u; f.worldVolumePc = world.material < mats.size() ? mats[world.material].pcVolume : ~0u;
+    f.instanceCount = (uint32_t)insts.size(); f.lightCount = (uint32_t)lights.size(); f.portalCount = (uint32_t)portals.size(); f.emTriCount = emTriCount; f.sunCount = sunCount; f.aliasCount = aliasCount; f.envTex = envSlot; f.envTexGlossy = envSlotFor[0] != ~0u ? envSlotFor[0] : envSlot; f.envTexTransmit = envSlotFor[1] != ~0u ? envSlotFor[1] : envSlot; f.envW = envW; f.envH = envH; f.envPc = world.material < mats.size() ? mats[world.material].pcSurface : ~0u; f.worldVolumePc = world.material < mats.size() ? mats[world.material].pcVolume : ~0u;
     f.envAverage = {envAvg[0], envAvg[1], envAvg[2]}; f.envPickProb = envPick; for (int k = 0; k < 9; k++) f.envSH[k] = envSH[k]; f.envPre = bEnvPre.addr; f.volumes = bVol.addr; f.volumeGrids = bVolGrid.addr; f.vtlas = hasVolume ? vtlasAddr : 0; f.volumeCount = (uint32_t)vols.size(); f.worldVolume = worldVol;
     auto last = [](size_t n) { return n ? uint32_t(n - 1) : 0u; }; // every table holds at least one record, also of an empty scene
     f.instLast = last(insts.size()); f.meshLast = last(meshes.size()); f.matLast = last(mats.size()); f.matTableLast = last(matTable_.size()); f.codeLast = last(codeHost.size()); f.lightLast = last(lights.size() + portals.size()); f.emTriLast = last(emTriCount); f.volumeLast = last(vols.size()); f.gridLast = last(volGrids_.size()); f.checks = g.checks.addr;
@@ -661,6 +667,7 @@ void Scene::groupEmitters(const RawVec<EmTri>& tris) {
 // Lamp programs: material ids become addresses, and the mean of each program goes into the radiance for choosing lamps
 void Scene::uploadLights() {
     std::vector<Light> l = lights; for (auto& x : l) x.pc = x.pc < mats.size() ? mats[x.pc].pcSurface : ~0u; l.insert(l.end(), portals.begin(), portals.end()); if (l.empty()) { l.emplace_back(); l[0].pc = ~0u; } replace(bLight, l.data(), l.size() * sizeof(Light), "lights");
+    std::vector<uint32_t> k = lightLinks_; const size_t n = k.size(); k.resize(n + lampSpace_.size() * 12); if (n) std::memcpy(k.data() + n, lampSpace_.data(), lampSpace_.size() * 48); else k.assign(2, ~0u); replace(bLightLinks, k.data(), k.size() * 4, "light links"); // and what lampSurface needs
 }
 void Scene::lampGains(const Buffer& luts) {
     bool any = false; for (size_t i = 0; i < lights.size(); i++) { auto& l = lights[i]; l.radiance = lampRadiance_[i]; l.gain = 1; any |= l.pc < mats.size() && mats[l.pc].pcSurface != ~0u; }
@@ -719,7 +726,7 @@ void Scene::buildLights(const Buffer& luts) {
         if (a.empty()) a.push_back({0, 0, 0, 0});
         replace(bAlias, a.data(), a.size() * sizeof(AliasEntry), "light alias table"); aliasKey_ = std::move(key); emPower_ = std::move(power);
     }
-    emBefore_ = {}; uploadLights(); std::vector<uint32_t> k = lightLinks_; if (k.empty()) k.resize(2, ~0u); replace(bLightLinks, k.data(), k.size() * 4, "light links");
+    emBefore_ = {}; uploadLights();
 }
 
 static uint32_t mipCount(uint32_t w, uint32_t h) { uint32_t n = 1; while ((w | h) >> n) n++; return n; }
@@ -727,14 +734,21 @@ static uint32_t mipCount(uint32_t w, uint32_t h) { uint32_t n = 1; while ((w | h
 void Scene::bakeWorld(const Buffer& luts) {
     const bool prog = world.material < mats.size() && mats[world.material].pcSurface != ~0u;
     envConst = !prog; const uint32_t res = std::clamp(world.mapResolution ? world.mapResolution : 1024u, 64u, 2048u /* 2^23 texels: random numbers have 24 bits */), W = prog ? res * 2 : 4, H = prog ? res : 2;
-    std::vector<vec4> px((size_t)W * H);
-    if (prog) {
+    std::vector<vec4> px((size_t)W * H), other[2]; // other: what reflected and refracted rays see
+    const auto bake = [&](uint32_t rays, std::vector<vec4>& px) {
         struct Push { uint64_t frame, out, pad[9]; uint32_t u[8]; } pu{}; Buffer out = g.buffer((VkDeviceSize)W * H * 16, "world bake"), fb;
-        try { Frame f{}; fill(f); f.envTex = ~0u; f.envW = W; f.envH = H; f.luts = luts.addr; fb = g.uploadBytes(&f, sizeof f, "frame (world)"); pu.frame = fb.addr; pu.out = out.addr; pu.u[0] = W; pu.u[1] = H; runCompute("bake_world.comp", &pu, sizeof pu, (W + 7) / 8, (H + 7) / 8, 1); g.read(out, 0, px.data(), px.size() * 16); }
+        try { Frame f{}; fill(f); f.envTex = ~0u; f.envW = W; f.envH = H; f.luts = luts.addr; fb = g.uploadBytes(&f, sizeof f, "frame (world)"); pu.frame = fb.addr; pu.out = out.addr; pu.u[0] = W; pu.u[1] = H; pu.u[2] = rays; runCompute("bake_world.comp", &pu, sizeof pu, (W + 7) / 8, (H + 7) / 8, 1); g.read(out, 0, px.data(), px.size() * 16); }
         catch (...) { g.destroy(out); g.destroy(fb); throw; } g.destroy(out); g.destroy(fb);
+        for (auto& p : px) for (float* c : {&p.x, &p.y, &p.z}) if (!std::isfinite(*c) || *c < 0) *c = 0;
+    };
+    if (prog) {
+        constexpr uint32_t DIFFUSE = 4, GLOSSY = 8, REFLECT = 32, TRANSMIT = 64; bake(DIFFUSE | REFLECT, px); // PF_* of lib/shade_data.glsl
+        if (matRes_[world.material].reach.ops[0][OP_LIGHTPATH / 32] >> (OP_LIGHTPATH % 32) & 1) for (int k = 0; k < 2; k++) { // most such worlds only hide from the camera
+            other[k].resize(px.size()); bake(k ? GLOSSY | TRANSMIT : GLOSSY | REFLECT, other[k]); if (!std::memcmp(other[k].data(), px.data(), px.size() * 16)) other[k].clear();
+        }
     } else for (auto& p : px) p = {world.color[0] * world.strength, world.color[1] * world.strength, world.color[2] * world.strength, 1};
     RawVec<double> w(px.size()); double avg[3] = {0, 0, 0}, ws = 0;
-    for (uint32_t y = 0; y < H; y++) { const double st = std::sin((y + 0.5) / H * 3.14159265358979); for (uint32_t x = 0; x < W; x++) { vec4& p = px[(size_t)y * W + x]; for (float* c : {&p.x, &p.y, &p.z}) if (!std::isfinite(*c) || *c < 0) *c = 0; w[(size_t)y * W + x] = (0.2126 * p.x + 0.7152 * p.y + 0.0722 * p.z) * st; avg[0] += p.x * st; avg[1] += p.y * st; avg[2] += p.z * st; ws += st; } }
+    for (uint32_t y = 0; y < H; y++) { const double st = std::sin((y + 0.5) / H * 3.14159265358979); for (uint32_t x = 0; x < W; x++) { vec4& p = px[(size_t)y * W + x]; for (float* c : {&p.x, &p.y, &p.z}) if (!std::isfinite(*c) || *c < 0) *c = 0; w[(size_t)y * W + x] = (0.2126 * p.x + 0.7152 * p.y + 0.0722 * p.z) * st; for (auto& o : other) if (!o.empty()) { const vec4& q = o[(size_t)y * W + x]; w[(size_t)y * W + x] = std::max(w[(size_t)y * W + x], (0.2126 * q.x + 0.7152 * q.y + 0.0722 * q.z) * st); } avg[0] += p.x * st; avg[1] += p.y * st; avg[2] += p.z * st; ws += st; } }
     for (int k = 0; k < 3; k++) envAvg[k] = float(avg[k] / ws);
     { // irradiance / pi as real spherical harmonics (Ramamoorthi & Hanrahan 2001)
         double c[9][3] = {}, wt = 0; const double A[9] = {1, 2. / 3, 2. / 3, 2. / 3, .25, .25, .25, .25, .25};
@@ -748,8 +762,13 @@ void Scene::bakeWorld(const Buffer& luts) {
     if (envImg && (envImg.w != W || envImg.h != H)) { g.removeTexture(envSlot, false); envSlot = ~0u; g.destroy(envImg); }
     if (!envImg) { envImg = g.image(W, H, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT, "environment", mipCount(W, H)); }
     g.writeImage(envImg, px.data(), px.size() * 16, 16, true); if (envSlot == ~0u) envSlot = g.addTexture(envImg); envW = W; envH = H; envPx = std::move(px);
-    struct Push { uint64_t frame, out, pad[9]; uint32_t u[8]; } pu{}; if (!bEnvPre) bEnvPre = g.buffer(16ull * ENV_PRE_W * ENV_PRE_H * ENV_PRE_LEVELS, "prefiltered environment");
-    Frame f{}; fill(f); f.luts = luts.addr; Buffer fb = g.uploadBytes(&f, sizeof f, "frame (prefilter)"); pu.frame = fb.addr; pu.out = bEnvPre.addr; pu.u[0] = envImg.mips; try { runCompute("env_prefilter.comp", &pu, sizeof pu, ENV_PRE_W / 8, ENV_PRE_H / 8, ENV_PRE_LEVELS); } catch (...) { g.destroy(fb); throw; } g.destroy(fb);
+    for (int k = 0; k < 2; k++) {
+        Image& i = envFor_[k]; if (i && (other[k].empty() || i.w != W || i.h != H)) { g.removeTexture(envSlotFor[k], false); envSlotFor[k] = ~0u; g.destroy(i); }
+        if (other[k].empty()) continue; if (!i) i = g.image(W, H, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT, k ? "environment, refracted rays" : "environment, reflected rays", mipCount(W, H));
+        g.writeImage(i, other[k].data(), other[k].size() * 16, 16, true); if (envSlotFor[k] == ~0u) envSlotFor[k] = g.addTexture(i);
+    }
+    struct Push { uint64_t frame, out, pad[9]; uint32_t u[8]; } pu{}; const uint32_t kinds = envSlotFor[0] == ~0u && envSlotFor[1] == ~0u ? 1 : 3; const VkDeviceSize each = 16ull * ENV_PRE_W * ENV_PRE_H * ENV_PRE_LEVELS; if (bEnvPre && bEnvPre.size < kinds * each) g.destroy(bEnvPre); if (!bEnvPre) bEnvPre = g.buffer(kinds * each, "prefiltered environment");
+    Frame f{}; fill(f); f.luts = luts.addr; Buffer fb = g.uploadBytes(&f, sizeof f, "frame (prefilter)"); pu.frame = fb.addr; pu.u[0] = envImg.mips; try { for (uint32_t k = 0; k < kinds; k++) { pu.out = bEnvPre.addr + k * each; pu.u[1] = k == 0 ? f.envTex : k == 1 ? f.envTexGlossy : f.envTexTransmit; runCompute("env_prefilter.comp", &pu, sizeof pu, ENV_PRE_W / 8, ENV_PRE_H / 8, ENV_PRE_LEVELS); } } catch (...) { g.destroy(fb); throw; } g.destroy(fb);
 }
 
 } // namespace tb

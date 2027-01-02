@@ -78,6 +78,13 @@ static std::vector<uint32_t> quadTable() {
     return out;
 }
 
+// How long the light samples a pixel keeps from frame to frame may live, in frames. Long, there is less noise, but it stands still: every denoiser takes it for something the picture shows,
+// and leaves blotches (Quality, camera on the move, error of the denoised picture with 20 and 10 frames -> 1: Classroom 4.7 -> 3.8, Barbershop 4.7 -> 3.8, Open Image Denoise's full model 5.3 -> 3.7).
+static void rtCaps(RtFrame& rf, bool denoised, bool changed) {
+    rf.capDI = denoised ? 1 : changed ? 4 : 20; rf.capGI = denoised ? 1 : changed ? 3 : 10;
+    if (const char* e = std::getenv("TAMBORA_CAPS")) { unsigned d, g; if (std::sscanf(e, "%u,%u", &d, &g) == 2) { rf.capDI = d; rf.capGI = g; } } // for measurements
+}
+
 static uint32_t restirOptions(uint32_t flags) {
     if (const char* e = std::getenv("TAMBORA_RESTIR")) return uint32_t(std::strtoul(e, nullptr, 0)) & (RX_QUADS | RX_DUP);
     return ((flags & RTS_COMPAT) ? RX_QUADS : 0u) | ((flags & RTS_DUP) ? RX_DUP : 0u);
@@ -135,13 +142,13 @@ VkPipeline Renderer::loopPipe() {
     g_.shaders->queue({d}, Prio::Swap); return VK_NULL_HANDLE;
 }
 uint32_t Renderer::walkBounces() const { return f_.flags & FR_SSS ? std::min(f_.maxBounces, 4u) : 0; } // a walk takes a turn of its own
-uint32_t Renderer::rtSegments() const { return std::min(f_.maxBounces, 62u) + 2 + (sc_.hasAlpha || !sc_.lights.empty() ? std::min(f_.transparentBounces, 8u) : 0); }
+uint32_t Renderer::rtSegments() const { return std::min(f_.maxBounces, 62u) + 2 + (sc_.hasAlpha || !sc_.lights.empty() || tintedGlass() ? std::min(f_.transparentBounces, 8u) : 0); }
 // Follows queued paths to their end with the tier 3 shaders. `cnt`: append counter that holds the queue length; ready: rtStep has moved it already
 static bool rtNoCache() { static const bool on = std::getenv("TAMBORA_RT_NOCACHE") != nullptr; return on; } // for measurements: real time without the light cache beyond x2
 void Renderer::rtWavefront(const char* what, const Buffer& paths, const Buffer& queue, uint32_t cnt, const Buffer& film, uint32_t maxSegments, bool cache, bool ready) {
     auto R = [](const Buffer& b, Use u) { return Graph::r(b, u); }; const auto sp = vmSpec(); const std::string w = what; const bool sss = f_.flags & FR_SSS, camera = &paths == &paths_; /* only sharp paths still look at the scene from the camera */ const bool walks = sss && camera; const Buffer& hits = walks ? rt_->exits : rt_->hitsB; Push pu{}; pu.p[0] = hits.addr; pu.p[1] = paths.addr; pu.p[3] = counters_.addr; pu.p[5] = shadow_.addr; if (sss) { pu.p[7] = sss_.addr; pu.p[8] = sssQ0_.addr; }
-    // Sharp paths in scenes with subsurface walks: no light cache (it takes 1 to 2 % of the light of an interior away, tests of change 65), and light through glass as in the Reference
-    const bool glass = walks && sc_.hasRefract && (f_.flags & FR_GLASS_TINTED);
+    // Sharp paths in scenes with subsurface walks: no light cache (it takes 1 to 2 % of the light of an interior away, tests of change 65)
+    const bool glass = tintedGlass();
     const uint32_t segments = std::min(maxSegments, rtSegments() + walkBounces()); const Buffer *in = &queue, *out = &queue == &qB_ ? &qA_ : &qB_; if (!ready) rtArgs(cnt, CntCur); const bool media = sc_.hasMedia();
     if (media && (camera || glow())) { mediumStacks(pu, queue, paths); }
     const bool side = !media && sideBySide(); // the shadow rays of a bounce and the trace of the next one touch nothing in common, unless media stand between them
@@ -183,7 +190,7 @@ void Renderer::rtDeep(uint32_t from, uint32_t to) {
         return;
     }
     auto emission = [&](Loop& l, Push p) { p.p[0] = shadow_.addr; p.p[3] = shadowCount(counters_); indirect(l.name + " emission", "pt_emit.comp", p, CntShadow, {R(shadow_, Use::CompRW)}, sp); };
-    auto shadows = [&](Loop& l, Push p) { p.p[0] = shadow_.addr; p.p[3] = shadowCount(counters_); indirect(l.name + " shadows", "pt_shadow.comp", p, CntShadow, {R(shadow_, Use::CompR), R(l.film, Use::CompRW)}, traceSpec_); };
+    auto shadows = [&](Loop& l, Push p) { p.p[0] = shadow_.addr; p.p[3] = shadowCount(counters_); indirect(l.name + " shadows", tintedGlass() ? "pt_shadow.comp:GLASS" : "pt_shadow.comp", p, CntShadow, {R(shadow_, Use::CompR), R(l.film, Use::CompRW)}, tintedGlass() ? shadowSpec_ : traceSpec_); };
     for (uint32_t b = from; b < to; b++) {
         both([&](Loop& l, Push p) { p.p[2] = l.in->addr; p.u[0] = CntCur; p.u[4] = 1; indirect(l.name + " trace", "pt_trace.comp", p, CntWide, {R(*l.in, Use::CompR), R(l.paths, Use::CompR), R(l.hits, Use::CompW)}, traceSpec_); });
         if (b > from) { if (sc_.emitPrograms) { both(emission); } else { both(shadows); } gr_.join(2); if (sc_.emitPrograms) both(shadows); }
@@ -213,7 +220,7 @@ void Renderer::rtBegin() {
     { static const char* e = std::getenv("TAMBORA_RT_DENOISER"); if (e) S.denoiser = (uint32_t)std::atoi(e); } // for measurements: DN_*
     if (S.oidn && S.oidn->fast != oidnFast_) { S.oidn.reset(); S.drop = true; } // the other kind: another history
     if (S.denoiser == DN_OIDN3 && (set_.flags & RTS_LATER) && g_.sideQueue && !S.oidn && S.oidnWhy.empty()) { // the 3D view does not wait for it
-        if (!S.coming.valid()) S.coming = startOidn3(g_, oidnFast_, w_, h_, set_.antialiasing == 2 ? set_.outputWidth : w_, set_.antialiasing == 2 ? set_.outputHeight : h_); if (S.came()) S.take(); if (!S.oidn) S.denoiser = DN_REBLUR;
+        if (!S.coming.valid()) S.coming = startOidn3(g_, oidnFast_, w_, h_, set_.antialiasing == 2 ? set_.outputWidth : w_, set_.antialiasing == 2 ? set_.outputHeight : h_); if (S.came()) S.take(true); if (!S.oidn) S.denoiser = DN_REBLUR;
     }
     const uint64_t look = sc_.look - sc_.reshaped - sc_.repainted; /* a mesh in a new pose keeps the history: it counts as movement */ if (set_.resetHistory == 1 || (set_.resetHistory != 2 && S.paint != sc_.repainted) || S.tier != set_.tier || S.look != look || S.instCount != sc_.insts.size() || S.triCount != sc_.emTriCount || S.lightCount != sc_.lights.size()) S.drop = true;
     S.tier = set_.tier; S.look = look; S.paint = sc_.repainted; S.instCount = (uint32_t)sc_.insts.size(); S.triCount = sc_.emTriCount; S.lightCount = (uint32_t)sc_.lights.size();
@@ -236,7 +243,7 @@ void Renderer::rtSample() {
     if (live && !lensRays()) f_.cam.lensRadius = 0; // depth of field comes after the denoiser (rtBlur)
     const bool raster = !(f_.flags & FR_MOTION) && !(set_.hasDof && f_.cam.lensRadius > 0) && f_.cam.type <= CAM_ORTHO; const uint32_t cur = live ? S.flip : 0, old = cur ^ 1;
     RtFrame rf{}; rf.hits = hits_.addr; rf.surf = S.surf[cur].addr; rf.gbuf = S.gbuf.addr; rf.di = S.di[cur].addr; rf.gi = S.gi[cur].addr; rf.x2 = S.x2.addr; rf.rays = S.rays.addr; rf.vis = S.vis.addr; rf.emitK = S.emitK.addr; rf.pairs = S.pairs.addr; rf.tail = S.tail.addr; rf.shadow = shadow_.addr; rf.glow = S.glow.addr; rf.medT = S.medT.addr;
-    rf.frame = done_; const uint32_t direct = set_.direct == ~0u ? (live && set_.tier == 1 ? 1 : 2) : set_.direct; const bool low = S.low = rtLowres(), half = live && set_.tier == 1 && set_.reflections != 3 && set_.indirect != 0 && !low && S.denoiser != DN_OIDN3; // (that filter takes a ray that four pixels share for a detail of the picture)
+    rf.frame = done_; const uint32_t direct = set_.direct == ~0u ? (live && (set_.tier == 1 || S.denoiser == DN_OIDN3) ? 1 : 2) /* neighbours that share samples share their noise: Open Image Denoise 3 took it for the grain of the surface */ : set_.direct; const bool low = S.low = rtLowres(), half = live && set_.tier == 1 && set_.reflections != 3 && set_.indirect != 0 && !low && S.denoiser != DN_OIDN3; // (that filter takes a ray that four pixels share for a detail of the picture)
     const uint32_t want = std::min(set_.lightCandidates ? set_.lightCandidates : 8u, 64u); // rt_hit and the tail path behind it must agree, hence the same count for all later vertices
     f_.lightCandidatesLater = direct == 0 ? std::clamp(f_.aliasCount, want, 64u) : want; // direct 0, "all lights": as many candidates as the sampler allows
     f_.lightCandidates = direct != 0 && !set_.lightCandidates ? 32u : f_.lightCandidatesLater; // one of them is kept, for one shadow ray: 32 instead of 8 cost 0.6 ms at 1080p and take 14 % off the variance (Classroom)
@@ -258,8 +265,8 @@ void Renderer::rtSample() {
             if (!S.oidn && S.coming.valid()) S.take(); if (!S.oidn && S.oidnWhy.empty()) { S.oidn = makeOidn3(g_, oidnFast_, S.oidnWhy); if (!S.oidn) logf("%s: using REBLUR", S.oidnWhy.c_str()); }
             const bool bigger = set_.antialiasing == 2; const uint32_t W = bigger ? set_.outputWidth : w_, H = bigger ? set_.outputHeight : h_;
             if (S.oidn) try { if (S.oidn->w != w_ || S.oidn->h != h_ || S.oidn->W != W || S.oidn->H != H) { S.drop = true; GpuTurn turn; S.oidn->resize(w_, h_, W, H); } if (const VkDeviceSize n = (VkDeviceSize)W * H * 8; bigger && S.clean.size != ((n + 15) & ~15ull)) { g_.destroy(S.clean); S.clean = g_.buffer(n, "clean picture"); } }
-                catch (const Error& e) { S.oidn.reset(); S.oidnWhy = e.what(); logf("%s: using REBLUR", e.what()); }
-            if (!S.oidn) S.denoiser = DN_REBLUR; else if (S.dnKind != DN_OIDN3) { S.dn.reset(); S.dnKind = DN_OIDN3; S.up.release(g_); S.drop = true; }
+                catch (const Error& e) { S.oidn.reset(); if (e.code == Err::OutOfMemory && (set_.flags & RTS_LATER)) throw; /* the 3D view tries a smaller picture */ S.oidnWhy = e.what(); logf("%s: using REBLUR", e.what()); }
+            if (!S.oidn) S.denoiser = DN_REBLUR; else if (S.dnKind != DN_OIDN3) { S.dn.reset(); for (Buffer* b : {&S.own[0], &S.own[1], &S.ownTmp[0], &S.ownTmp[1]}) g_.destroy(*b); /* the one that stood in: 144 bytes a pixel */ S.dnKind = DN_OIDN3; S.up.release(g_); S.drop = true; }
         } else { if (set_.denoiser != 10 && S.came()) S.coming.get(); if (S.oidn) { S.oidn.reset(); g_.destroy(S.clean); S.drop = true; } }
         if (S.denoiser == DN_RELAX || S.denoiser == DN_REBLUR) { // a missing library is no error: the own filter takes over
             if (S.dnKind != S.denoiser) { std::string why; S.dn.reset(); try { S.dn = makeNrd(g_, w_, h_, S.denoiser == DN_RELAX ? NrdKind::Relax : NrdKind::Reblur, why); } catch (const Error& e) { if (e.code != Err::Generic) throw; why = e.what(); } S.dnKind = S.denoiser; if (!S.dn && !S.said) { logf("%s: using the built-in denoiser", why.c_str()); S.said = true; } S.drop = true; }
@@ -276,7 +283,7 @@ void Renderer::rtSample() {
         f_.jitter = set_.antialiasing == 0 ? vec2{0, 0} : vec2{hal(2, q), hal(3, q)}; f_.shutterTime = 0; if (S.age == 0) { S.camPrev = f_.cam.toWorld; S.w2cPrev = f_.worldToCam; S.frustumPrev = f_.cam.frustum; S.jitterPrev = f_.jitter; }
         f_.cam.toWorldPrev = S.camPrev; f_.worldToCamPrev = S.w2cPrev; f_.cam.frustumPrev = S.frustumPrev; // the history belongs to the last picture rendered here, whatever the host calls the previous one
         rf.surfPrev = S.surf[old].addr; rf.diPrev = S.di[old].addr; rf.giPrev = S.gi[old].addr; rf.sfilm = S.sfilm.addr; rf.lit = S.lit.addr; rf.cache = S.cache.addr; rf.cacheAcc = S.cacheAcc.addr; rf.color = S.color.addr; rf.taa = S.taa[cur].addr; rf.taaPrev = S.taa[old].addr;
-        rf.jitterPrev = S.jitterPrev; rf.cacheMin = 16; rf.cellPx = 12; rf.taaAlpha = 0.06f; { static const char* e = std::getenv("TAMBORA_TAA_ALPHA"); if (e) rf.taaAlpha = (float)std::atof(e); } /* for measurements */ rf.frame = S.seq; rf.age = S.age; rf.capDI = changed ? 4 : 20; rf.capGI = changed ? 3 : 10; rf.tailMod = S.age < 4 ? 1 : 4; rf.cacheMask = (1u << CACHE_BITS) - 1; rf.cacheCap = changed ? 256 : 2048; rf.denoiser = S.denoiser; rf.film = film_.addr; rf.filmStride = f_.filmStride; rf.filmPasses = f_.filmPasses;
+        rf.jitterPrev = S.jitterPrev; rf.cacheMin = 16; rf.cellPx = 12; rf.taaAlpha = 0.06f; { static const char* e = std::getenv("TAMBORA_TAA_ALPHA"); if (e) rf.taaAlpha = (float)std::atof(e); } /* for measurements */ rf.frame = S.seq; rf.age = S.age; rtCaps(rf, S.denoiser != DN_NONE, changed); rf.tailMod = S.age < 4 ? 1 : 4; rf.cacheMask = (1u << CACHE_BITS) - 1; rf.cacheCap = changed ? 256 : 2048; rf.denoiser = S.denoiser; rf.film = film_.addr; rf.filmStride = f_.filmStride; rf.filmPasses = f_.filmPasses;
         rf.imgMv = S.slot[RtState::Mv]; rf.imgNr = S.slot[RtState::Nr]; rf.imgZ = S.slot[RtState::Z]; rf.imgDiff = S.slot[RtState::Diff]; rf.imgSpec = S.slot[RtState::Spec]; rf.imgODiff = S.slot[RtState::ODiff]; rf.imgOSpec = S.slot[RtState::OSpec]; rf.imgConf = S.slot[RtState::Conf];
         // A picture of several frames after a change (animation): what the frames before gathered under other light may count for no more than this picture adds, and never for more than
         // a quarter of a full history, or light and shadows trail. Only where an object or a lamp went elsewhere: a mesh in a new pose restarts its own pixels (rt_change) (toys animation, 8 frames per picture: error 2.4 without a limit, 1.0 with; at 32 frames 1.5 without).
@@ -308,7 +315,7 @@ void Renderer::rtSample() {
     }
     // A fresh frame cannot contain temporal copies. Never read a map across
     // resize, reset, a skipped frame or a disabled-to-enabled transition.
-    const bool dup = (options & RX_DUP) && (rf.flags & (RTF_HIST_DI | RTF_HIST_GI));
+    const bool dup = (options & RX_DUP) && (rf.flags & (RTF_HIST_DI | RTF_HIST_GI)) && std::max(rf.capDI, rf.capGI) > 1; // (it shortens long histories)
     if (dup && S.dupMade) rf.restir |= RX_DUP;
     S.dupMade = dup;
     std::mt19937 rng(rf.frame * 7919u + set_.seed * 104729u + 1); for (uint32_t k = 0; k < RT_PAIRINGS; k++) rf.pairXf[k] = {uint32_t(rng() % RT_PAIR_SIZE), uint32_t(rng() % RT_PAIR_SIZE), uint32_t(rng() % 8), uint32_t((rng() % (RT_PAIR_TILES / 2)) * 2 + k)};
@@ -326,14 +333,14 @@ void Renderer::rtSample() {
     // The first one also tells whether both path loops go so deep that their last bounces are worth running side by side (rtDeep), and from where on.
     const bool wipe = live ? S.age == 0 : S.still && done_ == 0;
     const uint32_t segments = rtSegments(); if (!S.probe) S.probe = g_.buffer(16, "queue lengths", Mem::Readback); if (!S.counters2) S.counters2 = g_.buffer(256, "queue counters B", Mem::Device, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
-    if (!done_ || live) { S.deep = false; S.sorted = SORTED; } else if (done_ == 1 && segments > SORTED + 2 && (!sss || (loopMode() && loopPipe())) /* only loop mode walks */ && !sc_.hasMedia() && !catcher && sideBySide()) {
+    if (!done_ || live) { S.deep = false; S.sorted = SORTED; } else if (done_ == 1 && segments > SORTED + 2 && (!sss || (loopMode() && !tintedGlass() && loopPipe())) /* only loop mode walks */ && !sc_.hasMedia() && !catcher && sideBySide()) {
         const uint32_t* left = static_cast<const uint32_t*>(g_.mappedRead(S.probe, 0, 16)), few = w_ * h_ / 50; const VkDeviceSize need = (VkDeviceSize)w_ * h_ * 80;
         if (std::getenv("TAMBORA_TIMINGS")) logf("path loops: %u diffuse and %u sharp paths at bounce %u, %u and %u at bounce %u", left[2], left[3], FEW, left[0], left[1], SORTED + 2);
         const bool thin = left[2] < few && left[3] < few; // from FEW on already
         if ((left[0] || left[1] || (thin && (left[2] || left[3]))) && !std::getenv("TAMBORA_NO_DEEP")) try { if (S.shadow2.size < need) { g_.destroy(S.shadow2); if (g_.headroom() > 3 * need) S.shadow2 = g_.buffer(need, "shadow requests B"); } S.deep = !!S.shadow2; } catch (const Error& e) { if (e.code != Err::OutOfMemory) throw; }
         if (S.deep && thin) S.sorted = FEW; // alone, without the loops side by side, the sort still pays (Classroom: 1 %)
     }
-    S.loop = S.deep && loopMode() ? loopPipe() : VK_NULL_HANDLE; if (sss && !S.loop) S.deep = false;
+    S.loop = S.deep && loopMode() && !tintedGlass() /* its shadow rays know no closures */ ? loopPipe() : VK_NULL_HANDLE; if (sss && !S.loop) S.deep = false;
     auto settle = [&] { gr_.flush(); for (const auto& w : consts) for (const Buffer* b : {&frame_, &S.frame, &S.frameTail, &S.frameSharp, &S.frameGlow}) if (b->buf == w.dst) g_.write(*b, w.at, w.data.data(), w.data.size() * 4); };
     const bool noChain = std::getenv("TAMBORA_NO_CHAIN") || std::getenv("TAMBORA_TIMINGS"); const bool chains = !noChain && !(f_.flags & FR_MOTION); // for measurements; pass timings are read frame by frame; motion blur moves the acceleration structure between frames
     if (!live && !(f_.flags & FR_MOTION && sc_.hasMedia()) && !std::getenv("TAMBORA_NO_REPLAY")) { const uint64_t key = sc_.version << 9 | uint64_t(sharpOnly) << 8 | uint64_t(!done_) << 7 /* dataPasses() */ | uint64_t(S.loop != VK_NULL_HANDLE) << 6 | uint64_t(lists) << 5 | uint64_t(low) << 4 /* settings that add passes */ | uint64_t(rf.restir & RX_QUADS) << 3 | uint64_t(wipe) << 2 | (S.sorted == FEW) << 1 | S.deep; /* the first frame of a still with a light cache clears it */ if (chains && gr_.chain(key, consts)) return; settle(); if (gr_.replay(key)) return; gr_.keep(key); } else settle();
@@ -351,7 +358,7 @@ void Renderer::rtSample() {
     if (dim && !live) { // smoke and fog in front of the surfaces
         if (raster) full("path init", "pt_init.comp:RASTER", pu, {R(paths_, Use::CompW)});
         mediumSplit(); rtArgs(CntShadow, CntShadow); Push sh = pu; sh.p[0] = shadow_.addr; if (sc_.emitPrograms) indirect("media emission", "pt_emit.comp", sh, CntShadow, {R(shadow_, Use::CompRW)}, sp); mediumShadow(sh);
-        for (uint32_t k = 1; k <= 2; k++) { sh.u[1] = k; indirect("media shadows", "pt_shadow.comp", sh, CntShadow, {R(shadow_, Use::CompR), R(film_, Use::CompRW)}, traceSpec_); } rtArgs(CntShadow, CntSpare);
+        for (uint32_t k = 1; k <= 2; k++) { sh.u[1] = k; indirect("media shadows", tintedGlass() ? "pt_shadow.comp:GLASS" : "pt_shadow.comp", sh, CntShadow, {R(shadow_, Use::CompR), R(film_, Use::CompRW)}, tintedGlass() ? shadowSpec_ : traceSpec_); } rtArgs(CntShadow, CntSpare);
         rtWavefront("media", S.medPaths, qB_, CntNext, film_);
     }
     dataPasses(); const bool ao = !live && (f_.filmPasses & 2); Push pg = pu; pg.p[4] = S.qG.addr; pg.p[5] = shadow_.addr; pg.p[7] = sss_.addr; pg.p[8] = sssQ0_.addr; std::vector<Graph::Ref> gu = {R(hits_, Use::CompR), R(paths_, Use::CompRW), R(qA_, Use::CompW), R(S.qG, Use::CompW), R(counters_, Use::CompRW), R(S.surf[cur], Use::CompW), R(S.gbuf, Use::CompW), R(S.rays, Use::CompW), R(S.x2, Use::CompW), R(film_, Use::CompRW)}; if (f_.rest) { gu.push_back(R(rest_, Use::CompR)); gu.push_back(R(adapt_, Use::CompR)); } if (ao) gu.push_back(R(shadow_, Use::CompW)); if (sss) { gu.push_back(R(sss_, Use::CompW)); gu.push_back(R(sssQ0_, Use::CompW)); }
@@ -392,7 +399,7 @@ void Renderer::rtSample() {
     }
     auto with = [&](std::vector<Graph::Ref> a) { a.insert(a.end(), surf.begin(), surf.end()); return a; }; const Buffer &di = S.di[cur], &gi = S.gi[cur];
     std::vector<Graph::Ref> tl; if (lists) tl = {R(S.tiles, Use::CompR), R(S.tileOf, Use::CompRW)}; auto plus = [&](std::vector<Graph::Ref> a) { a.insert(a.end(), tl.begin(), tl.end()); return a; };
-    Push pv = pu; pv.u[0] = 0; auto candidates = [&] { full("light candidates", "rt_di_init.comp", pu, plus(with({R(di, Use::CompW)}))); }; auto visible = [&] { full("light visibility", "rt_vis.comp", pv, with({R(di, Use::CompRW), R(S.vis, Use::CompW)}), traceSpec_); };
+    Push pv = pu; pv.u[0] = 0; auto candidates = [&] { full("light candidates", "rt_di_init.comp", pu, plus(with({R(di, Use::CompW)}))); }; auto visible = [&] { full("light visibility", tintedGlass() ? "rt_vis.comp:GLASS" : "rt_vis.comp", pv, with({R(di, Use::CompRW), R(S.vis, Use::CompW)}), tintedGlass() ? shadowSpec_ : traceSpec_); };
     const bool beside = S.loop && !live && sideBySide(); // the loops of the last bounces keep few threads busy: the candidates, which need nothing of theirs, wait for them
     if (!beside) { candidates(); visible(); }
     // indirect light: x2, its light sample, then the rest of the path
@@ -407,8 +414,8 @@ void Renderer::rtSample() {
         indirect("GI shade", "rt_hit.comp", ph, CntCur, plus(hu), sp); // compiled materials here: Classroom 22 % faster, Barbershop 60 % slower
         if (k + 1 < loops) { rtArgs(CntAgain, CntCur); std::swap(in, out); }
     }
-    rtStep(CntTail); Push sh = pu; sh.p[0] = shadow_.addr; sh.p[3] = shadowCount(counters_); if (sc_.emitPrograms) indirect("GI emission", "pt_emit.comp", sh, CntShadow, {R(shadow_, Use::CompRW)}, sp); indirect("GI shadows", "rt_shadow.comp", sh, CntShadow, {R(shadow_, Use::CompR), R(S.x2, Use::CompRW)}, traceSpec_); // beside the first tail trace they cost more than one after the other
-    std::swap(frame_, S.frameTail); const bool cached = live && !rtNoCache(); rtWavefront(cached ? "cache paths" : "tail", S.tailPaths, S.tailQ, CntTail, S.tail, cached ? 2 : S.deep ? S.sorted : 64, cached, true);
+    rtStep(CntTail); Push sh = pu; sh.p[0] = shadow_.addr; sh.p[3] = shadowCount(counters_); if (sc_.emitPrograms) indirect("GI emission", "pt_emit.comp", sh, CntShadow, {R(shadow_, Use::CompRW)}, sp); indirect("GI shadows", tintedGlass() ? "rt_shadow.comp:GLASS" : "rt_shadow.comp", sh, CntShadow, {R(shadow_, Use::CompR), R(S.x2, Use::CompRW)}, tintedGlass() ? shadowSpec_ : traceSpec_); // beside the first tail trace they cost more than one after the other
+    std::swap(frame_, S.frameTail); const bool cached = live && !rtNoCache(); rtWavefront(cached ? "cache paths" : "tail", S.tailPaths, S.tailQ, CntTail, S.tail, cached ? (tintedGlass() ? 6 : 2) /* a pane has two sides */ : S.deep ? S.sorted : 64, cached, true);
     std::swap(frame_, S.frameTail);
     if (S.deep) {
         gr_.pass("args", {R(counters_, Use::XferR), R(S.counters2, Use::XferW)}, [=, this](VkCommandBuffer c) { VkBufferCopy r{0, 0, 256}; vkCmdCopyBuffer(c, counters_.buf, rt_->counters2.buf, 1, &r); });
@@ -421,11 +428,11 @@ void Renderer::rtSample() {
     full("GI samples", "rt_gi_init.comp", pu, gin);
     if (half) { Push ph = pu; ph.u[0] = 1; full("GI samples shared", "rt_gi_init.comp", ph, gin); }
     const bool moving = live && S.age && changed; if (live && S.age && (direct == 2 || moving)) {
-        full("temporal reuse", "rt_temporal.comp", pu, {R(S.steps, Use::CompR), R(S.vis, Use::CompRW), R(S.surf[cur], Use::CompR), R(S.gbuf, Use::CompRW), R(S.surf[old], Use::CompR), R(S.di[old], Use::CompR), R(S.gi[old], Use::CompR), R(di, Use::CompRW), R(gi, Use::CompRW), Graph::r(S.img[RtState::Conf], Use::CompR)}, traceSpec_);
+        full("temporal reuse", tintedGlass() ? "rt_temporal.comp:GLASS" : "rt_temporal.comp", pu, {R(S.steps, Use::CompR), R(S.vis, Use::CompRW), R(S.surf[cur], Use::CompR), R(S.gbuf, Use::CompRW), R(S.surf[old], Use::CompR), R(S.di[old], Use::CompR), R(S.gi[old], Use::CompR), R(di, Use::CompRW), R(gi, Use::CompRW), Graph::r(S.img[RtState::Conf], Use::CompR)}, tintedGlass() ? shadowSpec_ : traceSpec_);
         if (moving) full("history confidence", "rt_change.comp", pu, with({Graph::r(S.img[RtState::Conf], Use::CompRW)}));
     }
     // spatial reuse and final shading
-    if (rf.pairings) { pv.u[0] = 1; full("pair visibility", "rt_vis.comp", pv, with({R(di, Use::CompR), R(gi, Use::CompR), R(S.vis, Use::CompRW)}), traceSpec_); }
+    if (rf.pairings) { pv.u[0] = 1; full("pair visibility", tintedGlass() ? "rt_vis.comp:GLASS" : "rt_vis.comp", pv, with({R(di, Use::CompR), R(gi, Use::CompR), R(S.vis, Use::CompRW)}), tintedGlass() ? shadowSpec_ : traceSpec_); }
     if (sc_.emitPrograms) full("emission at light samples", "rt_emit.comp", pu, with({R(di, Use::CompR), R(S.vis, Use::CompR), R(S.emitK, Use::CompW)}), sp);
     std::vector<Graph::Ref> su = with({R(hits_, Use::CompR), R(di, Use::CompR), R(gi, Use::CompR), R(S.vis, Use::CompR), R(S.emitK, Use::CompR), R(S.x2, Use::CompR), R(S.mat, Use::CompR), R(film_, Use::CompRW)}); if (live || low) su.push_back(R(litB, Use::CompW)); su = plus(su);
     if (groups) su.push_back(R(S.tail, Use::CompR));

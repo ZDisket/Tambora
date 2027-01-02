@@ -1,19 +1,14 @@
 #version 460
 // Counting sort of the path queue by material, so that the 32 threads of a subgroup run the same program in pt_shade. After the first bounce neighbours in the
 // queue hit anything, and the material interpreter then runs the programs of all of them one after the other. u[0]: 0 count, 1 first index per key, 2 move.
-#extension GL_KHR_shader_subgroup_basic : require
-#extension GL_KHR_shader_subgroup_ballot : require
-#extension GL_KHR_shader_subgroup_arithmetic : require
 #include "lib/path.glsl"
 #include "lib/lights.glsl"
 #include "lib/adaptive.glsl"
 layout(local_size_x = 64) in;
 shared uint part[64];
-// atomicAdd(array[key], 1) with one atomic for all threads of the subgroup that have the same key, for up to 4 keys: most paths share a few materials
-uint add(uint64_t a, uint key) {
-    for (uint k = 0u; k < 4u; k++) if (subgroupBroadcastFirst(key) == key) { uint o = subgroupExclusiveAdd(1u), n = subgroupAdd(1u), b = 0u; if (subgroupElect()) b = atomicAdd(RwU32(a + 4ul * key).v, n); return subgroupBroadcastFirst(b) + o; }
-    return atomicAdd(RwU32(a + 4ul * key).v, 1u);
-}
+// One atomic per thread. Adding up inside the subgroup first (elect, add, broadcast) needs its threads to come together again after a branch, which Vulkan does not
+// promise: on some drivers subgroups with several materials got places that others had too, and rows of pixels were never shaded (black streaks beside every outline).
+uint add(uint64_t a, uint key) { return atomicAdd(RwU32(a + 4ul * key).v, 1u); }
 void main() { // p[0] hits, p[2] queue in, p[3] counters, p[4] queue out, p[5] key per queue entry, p[6] count[256], next[256]
     uint64_t C = pc.p[6], N = pc.p[6] + 1024ul;
     if (pc.u[0] == 1u) {

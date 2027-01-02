@@ -18,7 +18,7 @@ struct RtState {
     Buffer quads, pick; bool dupMade = false; // last frame produced a duplication map
     Buffer tiles, tileOf, litLow; uint32_t tw = 0, th = 0; bool low = false; // light lists per 8 x 8 tile and the list of each pixel (rt_lights.cpp) ; low: lighting at half resolution this frame ; litLow: its resampled light in stills (real time: lit)
     std::unique_ptr<Oidn3> oidn; std::string oidnWhy; std::future<Oidn3Start> coming; /* oidn, on its way */ Buffer clean; /* its picture at the size of the view */ Upscaler up; uint32_t aa = 0; // aa: tbSettings.antialiasing of the last frame
-    bool came() const { return coming.valid() && coming.wait_for(std::chrono::seconds(0)) == std::future_status::ready; } void take() { Oidn3Start s = coming.get(); oidn = std::move(s.made); oidnWhy = std::move(s.why); if (!oidn) logf("%s: using REBLUR", oidnWhy.c_str()); }
+    bool came() const { return coming.valid() && coming.wait_for(std::chrono::seconds(0)) == std::future_status::ready; } void take(bool strict = false) /* strict: no room for it is an error, not a reason for another denoiser */ { Oidn3Start s = coming.get(); if (strict && s.tight) throw Error(Err::OutOfMemory, s.why); oidn = std::move(s.made); oidnWhy = std::move(s.why); if (!oidn) logf("%s: using REBLUR", oidnWhy.c_str()); }
     void releaseLive(Gpu& g); void release(Gpu& g); void destroy(Gpu& g); std::vector<Buffer*> pixel(); // the buffers per pixel that stills use
     void forget() { drop = true; conf = dupMade = false; version = look = insts = lights = 0; age = 0; quiet = 8; } // the buffers serve another scene
 };

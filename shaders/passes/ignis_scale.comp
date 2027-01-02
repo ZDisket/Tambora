@@ -1,0 +1,21 @@
+#version 460
+// Ignis, between two levels. DOWN: 2 x 2 pixels become one. Else: one pixel becomes 2 x 2, mixed with what the way down left there.
+// a[0] source, K planes, a[1] weights [4][k][n], else then [k of the result][n], and offsets, a[2] result, N planes ; u[0..2] size of the smaller picture, u[4..5] height and row step of the larger one
+#include "lib/ignis.glsl"
+layout(constant_id = 4) const uint K = 3;
+layout(constant_id = 5) const uint N = 6;
+layout(constant_id = 6) const bool DOWN = true;
+uint big(uint plane, uint x, uint y) { return ((plane * (pc.u[4] + 1u) + y) * pc.u[5] + x) * 4u; }
+void main() {
+    const uint x = RUN_X, y = gl_WorkGroupID.y; if (x >= W || y >= H) return; MatC r[N];
+    if (DOWN) {
+        [[unroll]] for (uint n = 0u; n < N; n++) LOAD(r[n], pc.a[1], (4u * K * N + n) * 64u, 4u);
+        [[unroll]] for (uint t = 0u; t < 4u; t++) [[unroll]] for (uint k = 0u; k < K; k++) { MatA a; LOAD(a, pc.a[0], big(k, 2u * x + (t & 1u), 2u * y + (t >> 1)), 8u); [[unroll]] for (uint n = 0u; n < N; n++) MULADD(a, pc.a[1], ((t * K + k) * N + n) * 64u, r[n]) }
+        [[unroll]] for (uint n = 0u; n < N; n++) STORE(r[n], pc.a[2], at(n, x, y), 4u); return;
+    }
+    MatA a[K]; [[unroll]] for (uint k = 0u; k < K; k++) LOAD(a[k], pc.a[0], at(k, x, y), 4u);
+    [[unroll]] for (uint t = 0u; t < 4u; t++) { const uint X = 2u * x + (t & 1u), Y = 2u * y + (t >> 1);
+        [[unroll]] for (uint n = 0u; n < N; n++) { LOAD(r[n], pc.a[1], (4u * K * N + N * N + n) * 64u, 4u); [[unroll]] for (uint k = 0u; k < K; k++) MULADD(a[k], pc.a[1], ((t * K + k) * N + n) * 64u, r[n]) }
+        [[unroll]] for (uint k = 0u; k < N; k++) { MatA e; LOAD(e, pc.a[2], big(k, X, Y), 8u); [[unroll]] for (uint n = 0u; n < N; n++) MULADD(e, pc.a[1], (4u * K * N + k * N + n) * 64u, r[n]) }
+        [[unroll]] for (uint n = 0u; n < N; n++) STORE(r[n], pc.a[2], big(n, X, Y), 8u); }
+}

@@ -87,6 +87,7 @@ class _Quality:
         elif not p and t.tier in ('ULTRA', 'HYBRID', 'FULL') and t.samples == 0: l.label(text=f'Up to {auto_samples(t.tier)} samples, then denoised')
         if not p and t.tier in ('ULTRA', 'HYBRID', 'FULL'):
             r = context.scene.render; l.prop(t, 'animation'); t.animation == 'AUTO' and l.label(text='Animations: denoised over time' if steady(t) else 'Animations: light shared between frames' if shares_light(t) else 'Animations: every frame on its own'); l.prop(r, 'use_persistent_data', text='Persistent Data')  # Blender's setting, also under Performance
+            if steady(t): l.prop(t, 'animation_sharpness')
             if not r.use_persistent_data: l.label(text='Faster animations, more memory')
         elif getattr(t, p + 'samples') == 0 and c: l.label(text=f'{"At most " if fast else ""}{getattr(c, p + "samples")} samples from the Cycles settings')
         if fast and t.denoiser not in ('AUTO', 'OIDN', 'OIDN_FAST'): l.label(text='Fast needs Open Image Denoise: rendering as Cycles', icon='INFO')

@@ -42,7 +42,7 @@ Want to know how your animation feels? Press one button and watch it with ray-tr
 
 ## Fast Animation
 
-The button for the finished film. Each frame gets only 8 samples, and more where the light or the view changes. Open Image Denoise 3 gets the rest from the frames before.
+The button for the finished film. Each frame gets only 8 samples, and more where the light or the view changes. Open Image Denoise 3 gets the rest from the frames before, and Ignis, our own AI model, brings back the fine detail.
 
 <img src="docs/readme/fast.webp" width="100%" alt="The same flight before and after denoising, then through several scenes">
 
@@ -93,7 +93,7 @@ The price is exactness: Tambora takes shortcuts that look right, while Cycles ge
 
 <img src="docs/readme/vulkan.jpg" width="100%" alt="Pure Vulkan. Works on NVIDIA, AMD and Intel graphics cards with ray tracing. So far tested only on NVIDIA graphics cards.">
 
-No CUDA or OptiX needed: Tambora is made for every graphics card with Vulkan ray tracing. Cards with fast AI hardware (such as the tensor cores of RTX cards) denoise the viewport with Open Image Denoise 3, all others with NVIDIA's NRD. **So far it has been tested only on NVIDIA.** If you have an AMD or Intel card, [tell us how it goes](https://github.com/ZDisket/Tambora/issues).
+No CUDA or OptiX needed: Tambora is made for every graphics card with Vulkan ray tracing. Cards with fast AI hardware (such as the tensor cores of RTX cards) denoise the viewport with Open Image Denoise 3, all others with NVIDIA's NRD. **Nearly all testing so far was on NVIDIA.** One user reports that it works on a Radeon RX 7900 XTX. If you have an AMD or Intel card, [tell us how it goes](https://github.com/ZDisket/Tambora/issues).
 
 ## Gallery
 
@@ -124,7 +124,7 @@ Everything here was rendered with Tambora. Click a picture for the full size.
 | **AMD** | Radeon RX 6000, 7000, 9000 | Radeon PRO W6000, W7000, Radeon AI PRO R9000 | Radeon 600M, 700M, 800M |
 | **Intel** | Arc A, Arc B | Arc Pro A, Arc Pro B | Core Ultra with Arc graphics |
 
-Graphics built into the processor will be slow. For older cards, such as GeForce GTX or Radeon RX 5000, there is the simpler **Raster** quality. So far only NVIDIA cards have been tested.
+Graphics built into the processor will be slow. For older cards, such as GeForce GTX or Radeon RX 5000, there is the simpler **Raster** quality. Most testing so far was on NVIDIA cards.
 
 1. **Download** the zip for your system: [**Windows**](https://github.com/ZDisket/Tambora/releases/latest/download/tambora-windows.zip) or [**Linux**](https://github.com/ZDisket/Tambora/releases/latest/download/tambora-linux.zip). Do not unpack it.
 2. In Blender, open **Edit > Preferences > Get Extensions**, click the small arrow at the top right, choose **Install from Disk** and pick the zip.
@@ -147,7 +147,7 @@ The animation buttons are in **Render Properties > Sampling > Render**:
 
 ## Good to know
 
-Tambora is young: this is version 0.1, and things will break. When they do, [open an issue](https://github.com/ZDisket/Tambora/issues).
+Tambora is young: this is version 0.1.5, and things will break. When they do, [open an issue](https://github.com/ZDisket/Tambora/issues).
 
 - **It aims to look right, not to match Cycles pixel by pixel.** Light through glass is simplified, and some scenes come out a little brighter or darker. For physically exact pictures, use Cycles.
 - **Windows is less tested than Linux.** Earlier versions ran on Windows with an RTX 3080 Ti. This one was checked on Linux with an RTX 5090.

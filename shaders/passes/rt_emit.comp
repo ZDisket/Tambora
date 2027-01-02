@@ -8,6 +8,7 @@
 #include "lib/vm.glsl"
 #include "lib/reservoir.glsl"
 #include "lib/rt_lowres.glsl"
+#include "lib/lamp_surface.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 void body(BSDF_REF Bsdf b) {
     uvec2 px = gl_GlobalInvocationID.xy; if (px.x >= F.width || px.y >= F.height) return; uint i = px.y * F.width + px.x; Surf sf = SURF(RT.surf, i); if ((surfFlags(sf) & (SF_LIT | SF_OFF)) != SF_LIT) return;
@@ -15,7 +16,7 @@ void body(BSDF_REF Bsdf b) {
         uint j = i; if (k > 0u) { int q = pairOfLit(ivec2(px), k - 1u); if (q < 0) continue; j = uint(q); } uint64_t o = RT.emitK + 4ul * (uint64_t(i) * 3ul + k); RwU32(o).v = packE5(vec3(1)); if (VIS(i, k) == 0u) continue;
         ResDI r = DI(RT.di, j); if (r.W <= 0.0) continue; if (k > 0u && r.id >= F.lightCount && r.id != envId() && (getEmTri(r.id - F.lightCount).flags & EM_FIXED) != 0u) { RwU32(o).v = EMITK_OWN; continue; } LightSample l = evalLight(r.id, r.u, sf.P); if (!l.valid || !l.program) continue; ShadeData s; uint prog; vec3 mean = vec3(1); float d = l.dist;
         if (r.id >= F.lightCount) { EmTri t = getEmTri(r.id - F.lightCount); s = loadSurface(t.instance, t.prim, l.uv, l.wi, d, GBUF(i).width, F.shutterTime); prog = getMat(s.material).pcSurface; mean = t.Le; }
-        else { Light lamp = getLight(r.id); prog = lamp.pc; mean = vec3(lamp.gain); d = lampRayLength(lamp, sf.P, l.wi, d); s.P = sf.P + l.wi * d; s.N = s.Ng = s.I = -l.wi; s.Pobj = s.P; s.Nobj = s.N; s.dPdx = s.dPdy = vec3(0); s.bary = l.uv; s.dbdx = s.dbdy = vec2(0); s.inst = s.mesh = s.material = NONE; s.prim = r.id; s.backface = false; s.time = F.shutterTime; s.volumeDensity = vec3(0); s.rayLength = d; s.coneWidth = 0.0; }
+        else { Light lamp = getLight(r.id); prog = lamp.pc; mean = vec3(lamp.gain); d = lampRayLength(lamp, sf.P, l.wi, d); s.P = sf.P + l.wi * d; s.N = s.Ng = s.I = -l.wi; s.Pobj = s.P; s.Nobj = s.N; s.dPdx = s.dPdy = vec3(0); s.bary = l.uv; s.dbdx = s.dbdy = vec2(0); s.inst = s.mesh = s.material = NONE; s.prim = r.id; s.backface = false; s.time = F.shutterTime; s.volumeDensity = vec3(0); s.rayLength = d; s.coneWidth = 0.0; lampSurface(lamp, s); }
         vec2 ds = unpackHalf2x16(sf.dsLum); s.pathFlags = PF_SHADOW | (dot(unpackN(sf.Ng), l.wi) < 0.0 ? PF_TRANSMIT : PF_REFLECT) | (ds.x > ds.y ? PF_DIFFUSE : PF_GLOSSY); s.depth = 1u; s.diffuseDepth = s.glossyDepth = s.transmitDepth = s.transparentDepth = 0u;
         bsdfInit(b, s.Ng, true); b.Ns = s.N; vmSurface(prog, s, b); vec3 e = max(b.emission, vec3(0)) / max(mean, vec3(1e-12)); if (finite3(e)) RwU32(o).v = packE5(e);
     }

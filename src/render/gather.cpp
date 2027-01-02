@@ -29,22 +29,36 @@ void Renderer::gather(Gathered& G, const Buffer* clean, VkDeviceSize at, Oidn3* 
     if (clean) { a.push_back(Graph::r(*clean, Use::CompR)); b.push_back(Graph::r(*clean, Use::CompRW)); }
     if (look) p.p[8] = (p.p[8] >> 32) | (p.p[8] >> 32 << 32); // the same reflections count in every frame, whether a thing stands still or not: else one that stops looks like other light
     full("light of this frame", "film_gather.comp", p, std::move(a), traceSpec_); if (look) { *look = p; return; }
-    if (next) { Push q = p; q.p[0] = G.buf[1].addr; q.p[1] = next->in.addr; q.u[0] = 0; std::vector<Graph::Ref> u = {Graph::r(film_, Use::CompR), Graph::r(G.buf[1], Use::CompR), Graph::r(next->in, Use::CompW)}; if (adapt_) u.push_back(Graph::r(adapt_, Use::CompR)); full("denoiser: guides", "film_oidn3.comp", q, std::move(u)); }
+    if (next) { Push q = p; q.p[0] = G.buf[1].addr; q.p[1] = next->in.addr; q.u[0] = 0; q.u[2] = next->counts; std::vector<Graph::Ref> u = {Graph::r(film_, Use::CompR), Graph::r(G.buf[1], Use::CompR), Graph::r(next->in, Use::CompW)}; if (adapt_) u.push_back(Graph::r(adapt_, Use::CompR)); full("denoiser: guides", "film_oidn3.comp", q, std::move(u)); }
     p.u[0] = 1; full("light of the frames before", "film_gather.comp", p, std::move(b), traceSpec_); gr_.execute();
     std::swap(G.buf[0], G.buf[1]); G.valid = can; G.posed = sc_.posed; if (!clean) gathered_ = true;
 }
 // Denoiser 12: the few samples of this frame go to Open Image Denoise 3, which has seen the frames before and follows the surfaces itself. out: the clean picture, one vec4 a pixel at `at`. false: not here, OIDN 2 does it
 bool Renderer::film3() { // Open Image Denoise 3 at the size of the picture ; false: not here
-    std::string why; if (!film3_) { film3_ = makeOidn3(g_, false, why); if (!film3_) { logf("%s: using Open Image Denoise 2", why.c_str()); return false; } }
+    auto known = [](uint32_t n) { return n == 8 || n == 16 || n == 32; }; const bool counts = known(base_ ? base_ : set_.samples) && known(set_.samples) && oidn3Counts(); if (film3_ && film3_->counts != counts) film3_.reset(); // the network for animations has learned these numbers of samples
+    std::string why; if (!film3_) { film3_ = makeOidn3(g_, false, why, counts); if (!film3_) { logf("%s: using Open Image Denoise 2", why.c_str()); return false; } }
     if (film3_->w != w_ || film3_->h != h_) try { GpuTurn turn; film3_->resize(w_, h_, w_, h_); } catch (const Error& e) { film3_.reset(); if (e.code == Err::OutOfMemory) throw; logf("%s: using Open Image Denoise 2", e.what()); return false; }
+    if (!counts) ignis_.reset(); else if (!ignisOff_ && !ignisFile().empty()) { // after Open Image Denoise 3, which goes first when memory is short
+        if (!ignis_ && !(ignis_ = makeIgnis(g_, ignisFile(), why))) { logf("%s: animations without Ignis", why.c_str()); ignisOff_ = true; }
+        if (ignis_) try { ignis_->resize(w_, h_); } catch (const Error& e) { if (e.code != Err::OutOfMemory) throw; dropIgnis(); }
+    }
     return true;
 }
+bool Renderer::dropIgnis() { if (!ignis_) return false; ignis_.reset(); ignisOff_ = true; logf("denoiser: too little GPU memory is left, animations without Ignis"); return true; }
 bool Renderer::steady(const Buffer& out, VkDeviceSize at) {
     if (!film3()) return false;
     Oidn3& D = *film3_; gather(past_, nullptr, 0, &D); const bool restart = !next3_; // a new one or a new size begins anew by itself
     Push p{}; p.p[1] = D.in.addr; p.p[2] = D.out.addr; p.p[3] = out.addr + at; p.u[0] = 1; p.u[1] = done_; std::vector<Graph::Ref> u = {Graph::r(film_, Use::CompR), Graph::r(D.in, Use::CompRW)}; if (adapt_) u.push_back(Graph::r(adapt_, Use::CompR));
+    static const bool recorded = std::getenv("TAMBORA_CAPTURE_FILM_SPP") != nullptr; p.u[2] = recorded; // for training: the number of samples beside the picture, where the filter does not look
     full("denoiser: noisy picture", "film_oidn3.comp", p, std::move(u)); gr_.pass("Open Image Denoise 3", {Graph::r(D.in, Use::CompR), Graph::r(D.out, Use::CompW)}, [&D, restart](VkCommandBuffer c) { D.record(c, 0, 0, restart); });
-    p.u[0] = 2; full("denoiser: result", "film_oidn3.comp", p, {Graph::r(D.out, Use::CompR), Graph::r(D.in, Use::CompR), Graph::r(out, Use::CompW)}); gr_.execute(); return true;
+    if (ignis_) ignis_->passes(gr_, D, restart);
+    std::vector<Graph::Ref> r = {Graph::r(D.out, Use::CompR), Graph::r(D.in, Use::CompR), Graph::r(out, Use::CompW)}; const float strength = set_.upscaleSharpness;
+    if (strength > 0) { // crispness
+        bool first = restart || !sharpValid_; for (auto& b : sharp_) if (b.size != VkDeviceSize(w_) * h_ * 4) { g_.destroy(b); b = g_.buffer(VkDeviceSize(w_) * h_ * 4, "sharpening: amounts"); first = true; }
+        Push q{}; q.p[1] = D.in.addr; q.p[2] = D.out.addr; q.p[3] = sharp_[0].addr; q.p[4] = sharp_[1].addr; q.u[0] = first; std::memcpy(&q.u[1], &strength, 4);
+        full("sharpening", "film_sharp.comp", q, {Graph::r(D.out, Use::CompR), Graph::r(D.in, Use::CompR), Graph::r(sharp_[0], Use::CompR), Graph::r(sharp_[1], Use::CompW)}); p.p[4] = sharp_[1].addr; p.u[3] = 1; r.push_back(Graph::r(sharp_[1], Use::CompR)); std::swap(sharp_[0], sharp_[1]);
+    }
+    sharpValid_ = strength > 0; p.u[0] = 2; full("denoiser: result", "film_oidn3.comp", p, std::move(r)); gr_.execute(); return true;
 }
 // Denoiser 12, after the first base_ samples: pixels whose light is another one than a frame ago, or that show something for the first time, go on to take more; the others stop (film_more.comp)
 void Renderer::more() {

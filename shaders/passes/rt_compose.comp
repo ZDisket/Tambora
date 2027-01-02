@@ -6,7 +6,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 struct Held { vec3 D, L, sharp; }; // filtered light over albedo, and what never went through the filter
 Held lightAt(uint i, ivec2 c) {
     bool in_ = RT.denoiser == DN_NONE || RT.denoiser == DN_OIDN3 || abs(imageLoad(uImg[RT.imgZ], c).x) >= 0.5 * FAR_Z; Held r;
-    r.D = imageLoad(uImg[in_ ? RT.imgDiff : RT.imgODiff], c).rgb; r.L = imageLoad(uImg[in_ ? RT.imgSpec : RT.imgOSpec], c).rgb; if (RT.denoiser == DN_REBLUR) { r.D = nrdFromYCoCg(r.D); r.L = nrdFromYCoCg(r.L); }
+    r.D = imageLoad(uImg[nonuniformEXT(in_ ? RT.imgDiff : RT.imgODiff)], c).rgb; r.L = imageLoad(uImg[nonuniformEXT(in_ ? RT.imgSpec : RT.imgOSpec)], c).rgb; /* sky and surface side by side: another image per pixel */ if (RT.denoiser == DN_REBLUR) { r.D = nrdFromYCoCg(r.D); r.L = nrdFromYCoCg(r.L); }
     r.sharp = V4(RT.sfilm + 16ul * (uint64_t(i) * SF_SLOTS + SFS_SHARP)).v.rgb; return r;
 }
 vec3 light(uint i, ivec2 c) { GBuf g = GBUF(i); Held l = lightAt(i, c); return l.D * unpackE5(g.dAlb) + l.L * unpackE5(g.sAlb) + l.sharp; }

@@ -15,6 +15,7 @@ void aovWrite(uint hash, vec3 c, float v);
 #include "lib/surface.glsl"
 #include "lib/vm.glsl"
 #include "lib/lights.glsl"
+#include "lib/lamp_surface.glsl"
 #include "lib/trace.glsl"
 #include "lib/vm_rays.glsl"
 #include "lib/path.glsl"
@@ -67,7 +68,7 @@ void body(BSDF_REF Bsdf b) { // p[0] hits, p[1] paths (S), p[2] queue S, p[3] co
         s.P = miss ? p.D * 1e6 : sf.P; s.N = s.Ng = s.I = -p.D; s.Pobj = s.P; s.Nobj = s.N; s.dPdx = s.dPdy = vec3(0); s.bary = s.dbdx = s.dbdy = vec2(0); s.inst = s.prim = s.mesh = s.material = NONE; s.backface = false; s.time = F.shutterTime; s.volumeDensity = vec3(0); s.rayLength = h.t; s.coneWidth = 0.0;
         if (miss) for (uint k = 0u; k < F.sunCount; k++) { vec3 L; float q; if (!hitSun(k, p.D, L, q)) continue; Light l = getLight(k); if ((l.instance & RAY_CAMERA) != 0u && (l.flags & LIGHT_MIS) != 0u) emitted(i, L, false, l.lightGroup); }
         if (miss && (F.envHidden & RAY_CAMERA) != 0u) return;
-        if (miss) { if (F.envPc != NONE) { prog = F.envPc; s.dPdx = vec3(p.spread); } else Le = envRadiance(p.D); } else { vec2 luv; float q; uint lid = h.inst - F.instanceCount; if (!hitLight(lid, p.O, p.D, h.t, Le, q, luv)) Le = vec3(0); s.bary = luv; s.prim = lid; prog = getLight(lid).pc; s.rayLength = lampRayLength(getLight(lid), p.O, p.D, h.t); s.P = p.O + p.D * s.rayLength; }
+        if (miss) { if (F.envPc != NONE) { prog = F.envPc; s.dPdx = vec3(p.spread); } else Le = envRadiance(p.D); } else { vec2 luv; float q; uint lid = h.inst - F.instanceCount; if (!hitLight(lid, p.O, p.D, h.t, Le, q, luv)) Le = vec3(0); s.bary = luv; s.prim = lid; prog = getLight(lid).pc; s.rayLength = lampRayLength(getLight(lid), p.O, p.D, h.t); s.P = p.O + p.D * s.rayLength; lampSurface(getLight(lid), s); }
     } else { s = loadSurface(h.inst, h.prim, h.bary, p.D, h.t, gb.width, F.shutterTime); prog = getMat(s.material).pcSurface; }
     s.pathFlags = p.flags & 255u; s.depth = s.diffuseDepth = s.glossyDepth = s.transmitDepth = s.transparentDepth = 0u;
     bsdfInit(b, s.Ng, !s.backface); b.Ns = s.N; gPx = i; gNodeSeed = hash2(i, 0u); gAov = F.aovCount > 0u; if (prog != NONE) {
@@ -91,11 +92,11 @@ void body(BSDF_REF Bsdf b) { // p[0] hits, p[1] paths (S), p[2] queue S, p[3] co
         if (maxc(r.L) > 0.0) { uint n2 = atomicAdd(RwU32(pc.p[3] + 4ul * CNT_SHADOW).v, 1u); ShadowBuf(pc.p[5] + SZ_SHADOW * n2).r = r; }
     }
     if ((RT.flags & RTF_REALTIME) != 0u) nearMirrors(b);
-    SurfProps a = surfProps(b, wo), lit = a; gWalk = vec3(0); if (sssWalks(b, s, false)) { gWalk = b.sssWeight; b.sssWeight = vec3(0); lit = surfProps(b, wo); } Groups t = groupTotals(b); bool clear = (!a.lit || sqrt(a.alpha) * a.ns < 0.05 * lum(a.specular)) && lum(a.diffuse) < 0.05 && t.s > 0.0; /* mean roughness, mirrors count as 0: as in pt_shade */
+    SurfProps a = surfProps(b, wo), lit = a; gWalk = vec3(0); if (sssWalks(b, s, false)) { gWalk = b.sssWeight; b.sssWeight = vec3(0); lit = surfProps(b, wo); } const bool near = !lit.lit && F.lightCount > 0u && hasNearMirror(b); Groups t = groupTotals(b); bool clear = (!a.lit || sqrt(a.alpha) * a.ns < 0.05 * lum(a.specular)) && lum(a.diffuse) < 0.05 && t.s > 0.0; /* mean roughness, mirrors count as 0: as in pt_shade */
     if (F.shineSlot != NONE) filmAddNz(i, F.shineSlot, vec4(0, 0, 0, sqrt(a.alpha))); // how rough the shine is
     if (F.normalSlot != NONE) filmAddNz(i, F.normalSlot, vec4(a.N, 0)); if (F.filmPasses != 0u) { filmAddNz(i, FS_DIFF_COL, vec4(a.diffuse * gDimA, 0)); bool refr = (getMat(s.material).flags & MAT_REFRACTS) != 0u; filmAddNz(i, FS_GLOSS_COL, vec4((refr ? 0.5 : 1.0) * gDimA * a.specular, 0)); if (refr) filmAddNz(i, FS_TRANS_COL, vec4(a.specular * 0.5 * gDimA, 0)); }
     if (!clear) { filmAddNz(i, FS_ALBEDO, vec4(min(a.diffuse + a.specular + b.transparent, vec3(1)) * gDimA, 0)); filmAddNz(i, FS_NORMAL, vec4(a.N * gDimA, 0)); p.flags |= PS_AUX_DONE; }
-    stepWrite(i, s.inst, s.prim, s.bary, s.P); sf.P = s.P; sf.Pl = terminatorLift(s); sf.Ng = packN(s.Ng); sf.N = packN(lit.N); sf.dsLum = packHalf2x16(vec2(lum(lit.diffuse), lit.ns)); sf.inst = s.inst; sf.af = uint(saturate(lit.alpha) * 65535.0 + 0.5) | (SF_VALID | (lit.transmits ? SF_TRANSMITS : 0u) | (t.g > 0.0 ? SF_GI : 0u) | (t.s > 0.0 ? SF_SPEC : 0u) | (lit.lit ? SF_LIT : 0u)) << 16;
+    stepWrite(i, s.inst, s.prim, s.bary, s.P); sf.P = s.P; sf.Pl = terminatorLift(s); sf.Ng = packN(s.Ng); sf.N = packN(lit.N); sf.dsLum = packHalf2x16(vec2(near ? 0.02 : lum(lit.diffuse), lit.ns)); sf.inst = s.inst; sf.af = uint(saturate(lit.alpha) * 65535.0 + 0.5) | (SF_VALID | (lit.transmits ? SF_TRANSMITS : 0u) | (t.g > 0.0 ? SF_GI : 0u) | (t.s > 0.0 ? SF_SPEC : 0u) | (lit.lit ? SF_LIT : near ? SF_LIT | SF_LIT_NEAR : 0u)) << 16;
     bool few = (RT.flags & RTF_GI_OFF) != 0u || (RT.flags & RTF_HALF) != 0u && (a.alpha > 0.3 || a.ns < 0.05 * lum(a.diffuse)), own = (RT.flags & RTF_GI_OFF) == 0u && !noRest && (!few || all(equal(px & 1u, uvec2(RT.frame & 1u, RT.frame >> 1 & 1u)))); if (few) sf.af |= SF_HALF << 16; bool off = lowres() && !lowLit(px, RT.frame); if (off) sf.af |= SF_OFF << 16; // half resolution lighting: rt_lowres decides
     gb.dAlb = packE5(a.diffuse); gb.sAlb = packE5(a.specular);
     if (pc.u[0] != 0u) bsdfStore(b, pc.p[6], i, F.width * F.height, pc.u[0], pc.p[3]);
@@ -142,7 +143,7 @@ void body(BSDF_REF Bsdf b) { // p[0] hits, p[1] paths (S), p[2] queue S, p[3] co
         if ((bs.kind & BK_TRANSPARENT) != 0u) { if (F.transparentBounces == 0u) continue; q.depths += 1u << 24; q.flags |= PS_CAMERA_TRANSPARENT; if ((RT.flags & RTF_REALTIME) != 0u && avg3(b.transparent) > 0.5) q.flags &= ~PS_AUX_DONE; /* mostly what lies behind: that guides the filter */ q.tmin = h.t + max(maxc(abs(s.P)) * 1e-6, h.t * 2e-6) / max(abs(dot(s.Ng, p.D)), 0.05) + fibreExit(s.inst, s.prim, s.bary, s.Ng, p.D, s.time); }
         else {
             bool refl = dot(bs.wi, s.Ng) >= 0.0; uint kind = (bs.kind & BK_DIFFUSE) != 0u ? CAT_DIFFUSE : refl ? CAT_GLOSSY : CAT_TRANS; bool sing = (bs.kind & BK_SINGULAR) != 0u, last = F.maxBounces < 1u || (kind == CAT_DIFFUSE ? F.diffuseBounces : kind == CAT_GLOSSY ? F.glossyBounces : F.transmissionBounces) < 1u;
-            q.depths = 1u | 1u << (kind == CAT_DIFFUSE ? 6u : kind == CAT_GLOSSY ? 12u : 18u); uint f = (kind == CAT_DIFFUSE ? PF_DIFFUSE : PF_GLOSSY) | (refl ? PF_REFLECT : PF_TRANSMIT) | (sing ? PF_SINGULAR | PS_SINGULAR_ONLY : 0u) | kind << CAT_SHIFT | (p.flags & PS_AUX_DONE) | (getInst(s.inst).linkSets & 31u) << RECEIVER_SHIFT; if ((RT.flags & RTF_REALTIME) != 0u) { if (turns ? !mirror : !clear) f |= PS_AUX_DONE; else if (turns) f &= ~PS_AUX_DONE; } if (kind == CAT_DIFFUSE) f |= PS_DIFFUSE_SEEN;
+            q.depths = 1u | 1u << (kind == CAT_DIFFUSE ? 6u : kind == CAT_GLOSSY ? 12u : 18u); uint f = (kind == CAT_DIFFUSE ? PF_DIFFUSE : PF_GLOSSY) | (refl ? PF_REFLECT : PF_TRANSMIT) | (sing ? PF_SINGULAR | PS_SINGULAR_ONLY : 0u) | ((bs.kind & BK_NEAR) != 0u ? PS_NEAR_MIRROR : 0u) | kind << CAT_SHIFT | (p.flags & PS_AUX_DONE) | (getInst(s.inst).linkSets & 31u) << RECEIVER_SHIFT; if ((RT.flags & RTF_REALTIME) != 0u) { if (turns ? !mirror : !clear) f |= PS_AUX_DONE; else if (turns) f &= ~PS_AUX_DONE; } if (kind == CAT_DIFFUSE) f |= PS_DIFFUSE_SEEN; if (!sharp && u01(hash2(hash2(i, F.seed), F.sampleIndex ^ 0x51a3u)) < surfGlassShare(sf, wo, bs.wi)) f |= PS_GLASS_STRAIGHT; // as rt_vis takes the light samples
             q.flags = f | (last ? PS_LAST : 0u); q.pdf = sing ? 0.0 : bs.pdf; q.D = bs.wi; q.O = offsetOrigin(s.P, s.Ng, bs.wi); q.tmin = fibreExit(s.inst, s.prim, s.bary, s.Ng, bs.wi, s.time); q.width = s.coneWidth; q.spread = max(p.spread, bs.roughness * 0.25); if (!sing) q.minPdf = bs.pdf;
         }
         if (!finite3(q.T) || maxc(q.T) <= 0.0) continue;

@@ -86,11 +86,11 @@ const uint ST_COAT = 0u, ST_METAL = 1u, ST_GLASS = 2u, ST_THIN_T = 3u, ST_SPEC =
 void bsdfAddClosure(BSDF_REF Bsdf b, uint cl, vec3 weight, Principled p, vec4 x, vec3 wo) {
     bool pr = cl == CL_PRINCIPLED, refl = (b.flags & BFL_NO_REFLECT_CAUSTICS) == 0u, refr = (b.flags & BFL_NO_REFRACT_CAUSTICS) == 0u, multi = (p.mode & 1u) != 0u, thin = pr ? (p.mode & 8u) != 0u : cl == CL_THIN;
     vec3 N = closureNormal(b, p.N), cN = safeNormalize(p.coatN, N), w = vec3(1), col = max(p.baseColor, vec3(0)), base = min(col, vec3(1)), sTint = max(p.specTint, vec3(0)), sheenTint = max(p.sheenTint, vec3(0)); // w: what reaches the current layer
-    float ior = max(p.ior, 1e-3), coat = pr ? saturate(p.coatWeight) : 0.0, sheen = pr ? saturate(p.sheenWeight) : 0.0, metallic = pr ? saturate(p.metallic) : 1.0, trans = pr ? saturate(p.transmission) : 1.0, rough = p.roughness, sheenRough = p.sheenRoughness, eta = ior, f0 = f0FromIor(ior);
+    float ior = max(p.ior, 1e-3), coat = pr ? max(p.coatWeight, 0.0) : 0.0, sheen = pr ? max(p.sheenWeight, 0.0) : 0.0, metallic = pr ? saturate(p.metallic) : 1.0, trans = pr ? saturate(p.transmission) : 1.0, rough = p.roughness, sheenRough = p.sheenRoughness, eta = ior, f0 = f0FromIor(ior);
     bool ash = (BSDF_FEATURES & BF_TOON_VELVET) != 0u && cl == CL_GLOSSY && (p.mode & 16u) != 0u && rough > 0.12; // mode bit 16: Ashikhmin-Shirley. Sharper lobes (exponent above 9000) are GGX: they look the same and stay numerically sound
     vec3 sheenN = N, tintT = vec3(1); uint st = 0u; // bit mask of stages
     if (pr) {
-        b.thin = b.thin || thin; float alpha = saturate(p.alpha); bsdfAddTransparent(b, weight * (1.0 - alpha)); w *= alpha; sheenN = safeNormalize(mix(N, cN, coat), N);
+        b.thin = b.thin || thin; float alpha = saturate(p.alpha); bsdfAddTransparent(b, weight * (1.0 - alpha)); w *= alpha; sheenN = safeNormalize(mix(N, cN, min(coat, 1.0)), N);
         float level = max(p.specLevel, 0.0); if (level != 0.5) { eta = iorFromF0(f0 * 2.0 * level); if (ior < 1.0) eta = 1.0 / eta; }
         st = (coat > BSDF_CUTOFF ? 1u << ST_COAT : 0u) | (metallic > BSDF_CUTOFF ? 1u << ST_METAL : 0u) | (trans > BSDF_CUTOFF ? (thin ? 3u : 1u) << ST_GLASS : 0u) | (eta != 1.0 || p.filmNm > FILM_CUTOFF ? 1u << ST_SPEC : 0u);
     } else if (cl == CL_SHEEN) { sheen = 1.0; sheenTint = col; sheenRough = rough; }

@@ -48,9 +48,14 @@ float proxyBsdf(Surf s, vec3 wo, vec3 wi, vec2 k, bool rays) { // k: factors on 
     if (rays && c <= 0.0) return 0.0; c = max(c, rays ? 0.0 : 0.05); float a = max(surfAlpha(s), 0.05); if (rays && a < 0.25) return c * (ds.x + 0.05 * ds.y) * INV_PI; // sharp lobes have their own ray
     float nh = saturate(dot(N, safeNormalize(wo + wi, N))), a2 = a * a, D = a2 / (PI * sqr(nh * nh * (a2 - 1.0) + 1.0)); return c * (ds.x * INV_PI + ds.y * D * 0.25 + 0.05 * (ds.x + ds.y) * INV_PI);
 }
+// glassShare (lib/glass.glsl) with the simplified material: light samples and the first bounce ray split the light behind glass alike
+float surfGlassShare(Surf s, vec3 wo, vec3 wi) {
+    if ((F.flags & FR_GLASS_TINTED) == 0u) return 0.0; vec2 ds = unpackHalf2x16(s.dsLum); if (dot(unpackN(s.Ng), wi) <= 0.0) return ds.x / max(ds.x + ds.y, 1e-20);
+    vec3 N = unpackN(s.N); float a2 = sqr(max(surfAlpha(s), 0.05)), nh = saturate(dot(N, safeNormalize(wo + wi, N))), d = ds.x * INV_PI; return d / max(d + ds.y * a2 / (PI * sqr(nh * nh * (a2 - 1.0) + 1.0)) * 0.25, 1e-20);
+}
 float targetDI(Surf s, vec3 wo, uint id, vec2 u, out LightSample l) {
     l = evalLight(id, u, s.P); if (!l.valid || !lightReaches(id, l.flags, getInst(s.inst).linkSets & 31u)) return 0.0; bool back = dot(unpackN(s.Ng), l.wi) <= 0.0;
-    float p = lum(l.Le) * proxyBsdf(s, wo, l.wi, vec2(l.factors.x, back ? l.factors.z : l.factors.y), false) / l.pdf * l.aim; return finite1(p) ? p : 0.0;
+    float p = lum(l.Le) * proxyBsdf(s, wo, l.wi, vec2(l.factors.x * lum(l.toDiffuse), back ? l.factors.z * lum(l.toTransmit) : l.factors.y * lum(l.toGlossy)), false) / l.pdf * l.aim; return finite1(p) ? p : 0.0;
 }
 // geometry term between a receiver and x2 ; 0 from behind
 float geomX2(vec3 P, ResGI r, out vec3 wi, out float d) { vec3 v = r.x2 - P; float d2 = dot(v, v); d = sqrt(d2); wi = v / max(d, 1e-20); return d2 > 0.0 ? max(-dot(unpackN(r.n2), wi), 0.0) / d2 : 0.0; }

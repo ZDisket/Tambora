@@ -173,7 +173,7 @@ public:
     bool lost = false;
     bool hung = false; // the GPU did not answer in time: its work may never end, so nothing may wait for it again
     static inline std::atomic<uint32_t> losses{0}; uint32_t lossesSeen = losses; std::atomic<bool> newPipelines{false}; // newPipelines: the cache file is out of date
-    uint8_t uuid[16] = {}; // of the physical device, to find it again in other APIs
+    uint8_t uuid[16] = {}, luid[8] = {}; bool luidValid = false; // of the physical device, to find it again in other APIs ; luid: Windows only
     // TAMBORA_FAULT: after a lost card the log says which step it was in (VK_NV_device_diagnostic_checkpoints: every step leaves its name in the command buffer) and what address it stumbled over (VK_EXT_device_fault)
     bool marks = false; void mark(VkCommandBuffer c, const std::string& name);
     bool checkLost() { return lost = lost || lossesSeen != losses; } // the driver crashes on calls for other devices of a process that has lost one: treat all as lost

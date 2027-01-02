@@ -1,0 +1,3 @@
+/* Linux: only the functions of tambora.h leave the library. It has a C++ runtime of its own; without this list its templates (std::call_once and others)
+   are visible too, and a library that Blender loaded before, such as log4cplus in some distributions, takes their place: a crash (issue 3 on GitHub). */
+{ global: tb*; local: *; };

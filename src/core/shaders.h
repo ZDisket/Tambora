@@ -13,7 +13,7 @@
 
 namespace tb {
 struct PipeDesc { // one pipeline: the compute kernel `shader`, or a graphics pipeline when `graphics` (then gfx.spec is the specialisation)
-    std::string shader; std::vector<uint32_t> spec; GfxDesc gfx; bool graphics = false;
+    std::string shader; std::vector<uint32_t> spec; GfxDesc gfx; bool graphics = false; uint32_t wholeSubgroups = 0; // compute: 1 groups consist of whole subgroups, more: of that size (cooperative matrices)
     static PipeDesc compute(std::string s, std::vector<uint32_t> v = {});
     static PipeDesc raster(GfxDesc g) { PipeDesc d; d.gfx = std::move(g); d.graphics = true; return d; }
     const std::vector<uint32_t>& values() const { return graphics ? gfx.spec : spec; }

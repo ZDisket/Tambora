@@ -91,6 +91,16 @@ def main():
                 a, p = s.render(96, 96, tier=tier, samples=n, passes=(11, 14, 17)); r[tier] = float(a[30:60, 34:62, :3].mean()), float(p[11][30:60, 34:62, :3].mean()), float(np.abs(p[17][..., :3]).max()), bool(all(np.isfinite(v).all() for v in (a, *p.values()))) # 11, 14, 17: diffuse, glossy, transmission colour
             g.check('subsurface scattering under a smooth dark surface, with colour passes', all(.02 < m < .2 and abs(d - .0384) < .001 and t == 0 and ok for m, d, t, ok in r.values()), r)
         g.run('leaving', leaving)
+        def wide(): # one ground of kilometres left the shadows of everything else a few texels, in Raster: false light along the foot of walls
+            def r(size, sun):
+                s = Scene(e); w = s.material(base=(.7, .7, .7), specular=0, roughness=1); s.add(s.mesh(*quad(12)), w); b = s.mesh(*box(1))
+                if size: s.add(s.mesh(*quad(size)), w, T(0, 0, -.02))
+                for at, by in (((0, 1.5, 1), (4, .2, 2)), ((-1.9, 0, 1), (.2, 3, 2)), ((0, 0, 2.05), (4, 3, .1)), *(((-1.2 + .6 * k, .3, .3), (.12, .12, .6)) for k in range(5))): s.add(b, w, T(*at, by))
+                s.world((.02,) * 3 if sun else (.6, .75, 1.)); s.light('sun', T(0, 0, 5, rx=50, rz=20), power=3, angle=.02) if sun else 0; s.camera((3, -5, 2), (0, .2, .6), 45, 1.5); return s.render(240, 160, 0, 64)[55:, :, :3]
+            d = {}
+            for sun in (0, 1): a, b = r(0, sun), r(3500, sun); d['sun' if sun else 'sky'] = round(float(np.abs(a - b).mean() / a.mean()), 4)
+            g.check('a ground of 3.5 km does not spoil the shadows of a small room (raster tier, 8 %)', max(d.values()) < .08, d)
+        g.run('wide', wide)
     def norays():
         with gpu_lock(), Engine(no_rt=True) as a, Engine() as b:
             r = []

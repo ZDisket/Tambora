@@ -8,6 +8,7 @@
 #include "lib/surface.glsl"
 #include "lib/vm.glsl"
 #include "lib/lights.glsl"
+#include "lib/lamp_surface.glsl"
 #include "lib/screen.glsl"
 #include "lib/shadow_map.glsl"
 #include "lib/fibre_t0.glsl"
@@ -38,7 +39,7 @@ void body(BSDF_REF Bsdf b) {
     ShadeData s; uint prog = NONE; vec3 Le = vec3(0); bool screenSss = pc.p[4] != 0ul; vec3 Es = vec3(0); if (screenSss) SssOut(pc.p[4] + 48ul * i).r.inst = 0u;
     if (miss || lightHit) {
         s.P = miss ? r.D * 1e6 : r.O + r.D * h.t; s.N = s.Ng = s.I = -r.D; s.Pobj = s.P; s.Nobj = s.N; s.dPdx = vec3(r.spread); s.dPdy = vec3(0); s.bary = s.dbdx = s.dbdy = vec2(0); s.inst = s.prim = s.mesh = s.material = NONE; s.backface = false; s.time = 0.0; s.volumeDensity = vec3(0); s.rayLength = h.t; s.coneWidth = 0.0;
-        if (miss && (F.envHidden & RAY_CAMERA) != 0u) { } else if (miss) { if (F.envPc != NONE) prog = F.envPc; else Le = F.envAverage; } else { float lp; vec2 luv; uint id = h.inst - F.instanceCount; hitLight(id, r.O, r.D, h.t, Le, lp, luv); s.bary = luv; s.prim = id; prog = getLight(id).pc; }
+        if (miss && (F.envHidden & RAY_CAMERA) != 0u) { } else if (miss) { if (F.envPc != NONE) prog = F.envPc; else Le = F.envAverage; } else { float lp; vec2 luv; uint id = h.inst - F.instanceCount; hitLight(id, r.O, r.D, h.t, Le, lp, luv); s.bary = luv; s.prim = id; prog = getLight(id).pc; lampSurface(getLight(id), s); }
     } else { s = loadSurface(h.inst, h.prim, h.bary, r.D, h.t, r.width0 + r.spread * h.t, 0.0); prog = getMat(s.material).pcSurface; }
     s.pathFlags = PF_CAMERA; s.depth = s.diffuseDepth = s.glossyDepth = s.transmitDepth = s.transparentDepth = 0u;
     if (!miss && !lightHit && (getInst(s.inst).flags & INST_HOLDOUT) != 0u) { RwV4(pc.p[1] + 16ul * i).v = vec4(0); ReqRef(pc.p[2] + 64ul * i).r = q; return; }
@@ -67,7 +68,7 @@ void body(BSDF_REF Bsdf b) {
             float a2 = a * a, lobeSr = 4.0 * PI * a2 * max(dot(wo, normalize(wo + wr)), 0.02); // solid angle the lobe covers ; a wider light dilutes the peak
             // averaging many frames, a lobe wide enough to receive several of the sampled light points needs no approximation
             float exact = (F.t0Flags & 2u) != 0u ? 0.0 : saturate((float(F.t0Samples) * lobeSr / max(om, 1e-9) - 16.0) / 48.0); g.ab = packHalf2x16(max(al, vec2(0.008))); g.type &= ~LF_SINGULAR;
-            if (exact < 1.0) fs += g.weight * lobeEval(b, g, wo, wr, pdf) * Lr * om * lobeSr / (lobeSr + om) * fac.y * t.weight * (1.0 - exact); if (exact > 0.0) fs += g.weight * lobeEval(b, g, wo, wi, pdf) * E * fac.y * exact;
+            if (exact < 1.0) fs += g.weight * lobeEval(b, g, wo, wr, pdf) * Lr * om * lobeSr / (lobeSr + om) * (dot(wr, s.Ng) < 0.0 ? fac.z : fac.y) * t.weight * (1.0 - exact); if (exact > 0.0) fs += g.weight * lobeEval(b, g, wo, wi, pdf) * E * (dot(wi, s.Ng) < 0.0 ? fac.z : fac.y) * exact;
         }
         if (maxc(groom.R) > 0.0) { vec3 gl = E * fac.x * groomLight(groom, t.firstTile, t.tileCount, P0, phase); if (t.kind == 2u) Ci += gl; else Cd += gl; }
         if (maxc(fd + fs + es) <= 0.0) continue; if (caught && (t.kind != 3u || (t.pad & 1u) != 0u)) Cu += fd + fs; vec3 sh = vec3(1); if (t.tileCount > 0u) { sh = vec3(shadowLookup(t.firstTile, t.tileCount, P0, s.Ng, wi, phase, pcss ? t.size : 0.0)); if (maxc(sh) > 0.0) sh *= glassLookup(t.firstTile, t.tileCount, P0, s.Ng, wi, phase, pcss ? t.size : 0.0); }
@@ -82,8 +83,8 @@ void body(BSDF_REF Bsdf b) {
         Lobe g = b.lobes[j];
         if (lobeFamily(g.type) == LT_GGX) {
             vec3 R, T; float nv = max(dot(g.N, wo), 1e-3); lobeGgxAlbedo(g, nv, R, T); R *= g.weight; T *= g.weight; albS += R + T; vec2 al = unpackHalf2x16(g.ab); float a = (g.type & LF_SINGULAR) != 0u ? 0.0 : sqrt(al.x * al.y), rough = sqrt(a); vec3 Rd = normalize(mix(reflect(-wo, g.N), g.N, a * a)); if (dot(Rd, s.Ng) < 0.0) Rd = normalize(Rd - s.Ng * dot(Rd, s.Ng) * 1.02);
-            if (maxc(R) > 0.0) { float so = mix(1.0, max(saturate(pow(nv + occ, exp2(-16.0 * a - 1.0)) - 1.0 + occ), 0.1), saturate(rough * 2.5)); /* ambient occlusion says nothing about a mirror direction: that is the screen-space ray's job */ vec3 E = envSpecular(Rd, rough) * R * so; Cg += E; Cu += E / so; float sc = lum(R) * (1.0 - 0.7 * rough); if (sc > bestScore) { bestScore = sc; bestE = E; q.Rd = packN(Rd); q.Rw = R; q.rough = rough; q.occ = so; } } // the winner is replaced by the traced result
-            if (maxc(T) > 0.0) { float eta = 1.0 / g.ior, k = 1.0 - eta * eta * (1.0 - nv * nv); vec3 Td = k > 0.0 ? -eta * wo + (eta * nv - sqrt(k)) * g.N : -wo; if (lum(T) > lum(q.Tw)) { q.Td = packN(normalize(Td)); q.trough = rough; } q.Tw += T; Cu += T * envSpecular(normalize(Td), rough); }
+            if (maxc(R) > 0.0) { float so = mix(1.0, max(saturate(pow(nv + occ, exp2(-16.0 * a - 1.0)) - 1.0 + occ), 0.1), saturate(rough * 2.5)); /* ambient occlusion says nothing about a mirror direction: that is the screen-space ray's job */ vec3 E = envSpecular(Rd, rough, 1u) * R * so; Cg += E; Cu += E / so; float sc = lum(R) * (1.0 - 0.7 * rough); if (sc > bestScore) { bestScore = sc; bestE = E; q.Rd = packN(Rd); q.Rw = R; q.rough = rough; q.occ = so; } } // the winner is replaced by the traced result
+            if (maxc(T) > 0.0) { float eta = 1.0 / g.ior, k = 1.0 - eta * eta * (1.0 - nv * nv); vec3 Td = k > 0.0 ? -eta * wo + (eta * nv - sqrt(k)) * g.N : -wo; if (lum(T) > lum(q.Tw)) { q.Td = packN(normalize(Td)); q.trough = rough; } q.Tw += T; Cu += T * envSpecular(normalize(Td), rough, 2u); }
         } else { vec3 A = g.weight * lobeAlbedo(g, wo); albD += A; if (!envSampled) { vec3 n = lobeFamily(g.type) >= LT_HAIR ? s.N /* g.N is the tangent here */ : (g.type & LF_T) != 0u && (g.type & LF_R) == 0u ? -g.N : g.N; vec3 m = min(b.lobes[j].weight, vec3(1)); Cu += A * envDiffuse(n); Ci += A * envDiffuse(n) * max(vec3(occ), ((2.0404 * m - 0.3324) * occ + (-4.7951 * m + 0.6417)) * occ * occ + (2.7552 * m + 0.6903) * occ); } } // multi-bounce AO fit, Jimenez 2016
     }
     if (maxc(b.sssWeight) > 0.0) { albD += b.sssWeight; vec3 e = envSampled ? vec3(0) : envDiffuse(b.sssN) * occ; if (!screenSss) { Ci += b.sssWeight * e; if (!envSampled) Cu += b.sssWeight * envDiffuse(b.sssN); } else {

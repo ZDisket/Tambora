@@ -10,7 +10,7 @@
 #else
 #define HAS_PORTALS (F.portalCount > 0u)
 #endif
-struct LightSample { vec3 wi; float dist; vec3 Le; float pdf; vec4 factors; bool delta; bool valid; uint flags, maxBounces; bool program; vec2 uv; float aim; }; // aim: factor for the choice between samples only (never for their light), see portalAim
+struct LightSample { vec3 wi; float dist; vec3 Le; float pdf; vec4 factors; bool delta; bool valid; uint flags, maxBounces; bool program; vec2 uv; float aim; vec3 toDiffuse, toGlossy, toTransmit; }; // aim: factor for the choice between samples only (never for their light), see portalAim
 // `program`: Le is only the mean (textured emitter or light nodes); emit.comp replaces it with the exact value for the chosen sample at `uv`
 Light getLight(uint i) { return LightRef(F.lights + uint64_t(inTable(i, F.lightLast, TBL_LIGHT)) * 128ul).l; }
 EmTri getEmTri(uint i) { return EmTriRef(F.emTris + uint64_t(inTable(i, F.emTriLast, TBL_EMTRI)) * 32ul).t; }
@@ -35,6 +35,12 @@ uvec2 envTexel(vec3 d) { vec2 uv = dirToEquirect(d); return min(uvec2(uv * vec2(
 vec3 envRadiance(vec3 d) {
     if ((F.flags & FR_ENV_CONST) != 0u) return F.envAverage;
     return texelFetch(sampler2D(uTex[F.envTex], uSmp[1]), ivec2(envTexel(d)), 0).rgb;
+}
+bool envKinds() { return F.envTexGlossy != F.envTex || F.envTexTransmit != F.envTex; } // the world looks different to reflected or refracted rays
+vec3 envRadianceOf(uint slot, vec3 d) { return texelFetch(sampler2D(uTex[nonuniformEXT(slot)], uSmp[1]), ivec2(envTexel(d)), 0).rgb; }
+vec3 envRadianceTo(vec3 d, uint flags) { // for a ray with these path flags
+    if (!envKinds() || (flags & (PF_DIFFUSE | PF_VOLUME)) != 0u) return envRadiance(d);
+    return envRadianceOf((flags & PF_TRANSMIT) != 0u ? F.envTexTransmit : F.envTexGlossy, d);
 }
 float envMapPdf(vec3 d) { // solid angle density of the importance map, without the pick probability
     if (F.envPickProb == 0.0) return 0.0; // black worlds have only a placeholder record
@@ -72,6 +78,13 @@ float areaSpread(Light l, float cosL) { // Cycles area_light_spread_attenuation
 // Position q (relative to the centre, in the plane of the lamp) in units of its half axes; the axes are skewed under a non-uniformly scaled parent
 vec2 areaUV(Light l, vec3 q) { float c = dot(l.axisX, l.axisY), u = dot(q, l.axisX), v = dot(q, l.axisY); return vec2(u - c * v, v - c * u) / max(1.0 - c * c, 1e-6) / vec2(l.sizeX, l.sizeY); }
 // Urena et al. 2013, "An Area-Preserving Parametrization for Spherical Rectangles"
+// The part of an area lamp with a narrow beam that can light P at all: a rectangle around the circle from which P is inside the beam (as in Cycles). Samples of the whole lamp would nearly all be black.
+// An ellipse becomes that rectangle where it is the smaller one; its corners outside the ellipse are black
+Light beamPart(Light l, vec3 P) {
+    if (l.spread >= 2.6 || (l.type != LIGHT_RECT && l.type != LIGHT_ELLIPSE) || abs(dot(l.axisX, l.axisY)) > 1e-3) return l;
+    vec3 d = P - l.pos; float r = dot(d, l.dir) * tan(0.5 * l.spread) * 1.0001; if (r <= 0.0) return l; vec2 m = vec2(dot(d, l.axisX), dot(d, l.axisY)), h = vec2(l.sizeX, l.sizeY), a = max(m - r, -h), b = min(m + r, h), e = 0.5 * (b - a);
+    if (min(e.x, e.y) <= 0.0) return l; float area = 4.0 * e.x * e.y; if (area >= l.area) return l; m = 0.5 * (a + b); l.pos += l.axisX * m.x + l.axisY * m.y; l.sizeX = e.x; l.sizeY = e.y; l.area = area; l.type = LIGHT_RECT; return l;
+}
 struct SphQuad { vec3 o, x, y, z; float z0, z0sq, x0, y0, y0sq, x1, y1, y1sq, b0, b1, b0sq, k, S; };
 SphQuad sphQuad(vec3 s, vec3 ex, vec3 ey, vec3 o) {
     SphQuad q; q.o = o; float xl = length(ex), yl = length(ey); q.x = ex / xl; q.y = ey / yl; q.z = cross(q.x, q.y); vec3 d = s - o; q.z0 = dot(d, q.z); if (q.z0 > 0.0) { q.z = -q.z; q.z0 = -q.z0; }
@@ -112,8 +125,10 @@ float lampCone(Light l, float d2) { float x = l.sizeX * l.sizeX / d2; if (lampDi
 float lampOmega(Light l, float d2) { float a = PI * sqr(l.sizeX); return lampDisk(l) ? a / (d2 + sqr(l.sizeX)) : min(a / max(d2, 1e-12), TWO_PI); } // solid angle times mean cosine of a lamp straight ahead (tier 0)
 vec3 envSample(vec3 P, vec2 u, out float pdf); float portalAim(vec3 P, vec3 d);
 LightSample evalLight(uint id, vec2 u, vec3 P) { // pdf: solid angle density, without the pick probability
-    LightSample s; s.valid = false; s.delta = false; s.program = false; s.uv = vec2(0); s.factors = vec4(1); s.pdf = 0.0; s.Le = vec3(0); s.wi = vec3(0, 0, 1); s.dist = 0.0; s.flags = LIGHT_CAST_SHADOW | LIGHT_MIS; s.maxBounces = 1024u; s.aim = 1.0;
-    if (id == envId()) { if (F.envHidden != 0u) s.factors = vec4((F.envHidden & RAY_DIFFUSE) != 0u ? 0.0 : 1.0, (F.envHidden & RAY_GLOSSY) != 0u ? 0.0 : 1.0, (F.envHidden & RAY_TRANSMIT) != 0u ? 0.0 : 1.0, (F.envHidden & RAY_VOLUME) != 0u ? 0.0 : 1.0); s.wi = envSample(P, u, s.pdf); s.dist = 1e30; s.Le = envRadiance(s.wi); s.valid = s.pdf > 0.0; if (HAS_PORTALS && s.valid) s.aim = portalAim(P, s.wi); return s; }
+    LightSample s; s.valid = false; s.delta = false; s.program = false; s.uv = vec2(0); s.factors = vec4(1); s.pdf = 0.0; s.Le = vec3(0); s.wi = vec3(0, 0, 1); s.dist = 0.0; s.flags = LIGHT_CAST_SHADOW | LIGHT_MIS; s.maxBounces = 1024u; s.aim = 1.0; s.toDiffuse = s.toGlossy = s.toTransmit = vec3(1);
+    if (id == envId()) { if (F.envHidden != 0u) s.factors = vec4((F.envHidden & RAY_DIFFUSE) != 0u ? 0.0 : 1.0, (F.envHidden & RAY_GLOSSY) != 0u ? 0.0 : 1.0, (F.envHidden & RAY_TRANSMIT) != 0u ? 0.0 : 1.0, (F.envHidden & RAY_VOLUME) != 0u ? 0.0 : 1.0); s.wi = envSample(P, u, s.pdf); s.dist = 1e30; s.Le = envRadiance(s.wi); s.valid = s.pdf > 0.0;
+        if (envKinds()) { vec3 a = s.Le, b = envRadianceOf(F.envTexGlossy, s.wi), c = envRadianceOf(F.envTexTransmit, s.wi); s.Le = max(a, max(b, c)); vec3 q = 1.0 / max(s.Le, vec3(1e-20)); s.toDiffuse = a * q; s.toGlossy = b * q; s.toTransmit = c * q; } // Le: the most any of them gets
+        if (HAS_PORTALS && s.valid) s.aim = portalAim(P, s.wi); return s; }
     if (id >= F.lightCount) {
         uint index = id - F.lightCount; EmTri t = getEmTri(index);
         if (!(maxc(t.Le) > 0.0)) return s; // non-emitting material slots have no baked positions
@@ -130,10 +145,10 @@ LightSample evalLight(uint id, vec2 u, vec3 P) { // pdf: solid angle density, wi
         float ct = 1.0 - u.x * om, st2 = max(0.0, u.x * om * (2.0 - u.x * om)), ph = TWO_PI * u.y; vec3 ax = d / D, t, b; basis(ax, t, b); s.wi = normalize(sqrt(st2) * (cos(ph) * t + sin(ph) * b) + ct * ax);
         s.dist = lampDisk(l) ? D / ct : D * ct - (inside ? -1.0 : 1.0) * sqrt(max(0.0, r2 - d2 * st2)); s.pdf = 1.0 / (TWO_PI * om); s.Le = l.radiance; if (l.type == LIGHT_SPOT && !inside) s.Le *= spotFactor(l, s.wi);
     } else {
-        SphQuad q; vec3 p; bool sa = l.type == LIGHT_RECT && quadUsesSolidAngle(l, P, q);
+        const Light whole = l; l = beamPart(l, P); SphQuad q; vec3 p; bool sa = l.type == LIGHT_RECT && quadUsesSolidAngle(l, P, q);
         if (sa) { p = sphQuadSample(q, u); s.pdf = 1.0 / q.S; } else if (l.type == LIGHT_RECT) p = l.pos + l.axisX * (l.sizeX * (2.0 * u.x - 1.0)) + l.axisY * (l.sizeY * (2.0 * u.y - 1.0)); else { vec2 k = sampleDisk(u); p = l.pos + l.axisX * (l.sizeX * k.x) + l.axisY * (l.sizeY * k.y); }
         vec3 d = p - P; float d2 = dot(d, d); if (d2 <= 0.0) return s; s.dist = sqrt(d2); s.wi = d / s.dist; float c = dot(-s.wi, l.dir); if (c <= 1e-6) return s; if (!sa) s.pdf = d2 / (c * l.area);
-        s.Le = l.radiance * areaSpread(l, c); uv = areaUV(l, p - l.pos) * 0.5 + 0.5;
+        s.Le = l.radiance * areaSpread(l, c); uv = areaUV(whole, p - whole.pos); if (whole.type == LIGHT_ELLIPSE && dot(uv, uv) > 1.0) return s; uv = uv * 0.5 + 0.5;
     }
     s.program = l.pc != NONE; s.uv = uv;
     s.valid = s.pdf > 0.0 && maxc(s.Le) > 0.0; return s;
@@ -143,9 +158,14 @@ LightSample evalLight(uint id, vec2 u, vec3 P) { // pdf: solid angle density, wi
 bool hitLight(uint id, vec3 P, vec3 wi, float t, out vec3 Le, out float pdf, out vec2 luv) {
     Light l = getLight(id); luv = vec2(0); Le = l.radiance; vec2 uv = vec2(0);
     if (l.type == LIGHT_POINT || l.type == LIGHT_SPOT) { vec3 d = l.pos - P; float d2 = dot(d, d); if (d2 <= 0.0) return false; bool inside = lampInside(l, d2); pdf = 1.0 / (TWO_PI * (inside ? 2.0 : lampCone(l, d2))); if (l.type == LIGHT_SPOT && !inside) Le *= spotFactor(l, wi); }
-    else { float c = dot(-wi, l.dir); if (c <= 1e-6) return false; SphQuad q; pdf = l.type == LIGHT_RECT && quadUsesSolidAngle(l, P, q) ? 1.0 / q.S : t * t / (c * l.area); Le *= areaSpread(l, c); vec3 p = P + wi * t - l.pos; uv = areaUV(l, p) * 0.5 + 0.5; }
+    else { float c = dot(-wi, l.dir); if (c <= 1e-6) return false; SphQuad q; Light part = beamPart(l, P); pdf = part.type == LIGHT_RECT && quadUsesSolidAngle(part, P, q) ? 1.0 / q.S : t * t / (c * part.area); Le *= areaSpread(l, c); vec3 p = P + wi * t - l.pos; uv = areaUV(l, p) * 0.5 + 0.5; }
     luv = uv;
     return true;
+}
+// Lamps that slightly rough mirrors get from light samples and not from the mirror ray (nearMirrorEval in lib/groups.glsl): those that look small from P, and those without MIS, which no ray shows
+bool lampByLightSample(uint id, vec3 P) {
+    if (id >= F.lightCount) return false; Light l = getLight(id); if ((l.flags & LIGHT_DELTA) != 0u || (l.flags & LIGHT_MIS) == 0u) return true;
+    return l.type == LIGHT_SUN ? l.sizeY < 7.2e-5 : max(l.sizeX, l.type <= LIGHT_SPOT ? 0.0 : l.sizeY) < 0.012 * length(l.pos - P); // half the angle below 0.7 degrees
 }
 // Distance that the nodes of a lamp see: to the disk of a lamp with soft falloff
 float lampRayLength(Light l, vec3 O, vec3 D, float t) { vec3 d = l.pos - O; float c = dot(d, D); return l.type <= LIGHT_SPOT && (l.flags & LIGHT_SOFT_FALLOFF) != 0u && c > 0.0 ? dot(d, d) / c : t; }

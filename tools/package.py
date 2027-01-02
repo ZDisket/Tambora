@@ -25,8 +25,8 @@ def add_oidn(folder, to):
 def add_oidn3(folder, stage, libs):
     folder = pathlib.Path(folder); to = stage / 'lib/oidn3'; to.mkdir()
     for l in libs:
-        d = folder / ('win' if pathlib.Path(l).suffix == '.dll' else 'linux'); found = [*d.glob('*OpenImageDenoise3*'), *d.glob('oidn3_game_c5d.tza')]
-        if len(found) < 4: raise SystemExit(f'{d}: three libraries and oidn3_game_c5d.tza expected')
+        d = folder / ('win' if pathlib.Path(l).suffix == '.dll' else 'linux'); found = [*d.glob('*OpenImageDenoise3*'), *d.glob('oidn3_game_c5d.tza'), *d.glob('oidn3_film_spp.tza'), *d.glob('ignis.bin')]
+        if len(found) < 6: raise SystemExit(f'{d}: three libraries, oidn3_game_c5d.tza, oidn3_film_spp.tza and ignis.bin expected')
         for f in found: shutil.copy2(f, to / f.name)
     (stage / 'licenses/OpenImageDenoise3').mkdir(parents=True)
     for f in folder.glob('*.txt'): shutil.copy2(f, stage / 'licenses/OpenImageDenoise3')

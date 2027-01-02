@@ -49,7 +49,7 @@ def check(name, ok, detail=''): print(f'CHECK\t{"PASS" if ok else "FAIL"}\t{name
 
 sessions = {}  # engine id -> session, for the checks
 _vu = engine.TamboraRender.view_update
-def view_update(self, context, depsgraph): _vu(self, context, depsgraph); sessions[id(self)] = self.session  # Blender checks the argument count: no *args
+def view_update(self, context, depsgraph): _vu(self, context, depsgraph); sessions.pop(id(self), None); sessions.update({id(self): self.session} if self.session is not None else {})  # the last one drawn is the last one in there. Blender checks the argument count: no *args
 engine.TamboraRender.view_update = view_update
 
 def views(): w = bpy.context.window_manager.windows[0]; return w, [a for a in w.screen.areas if a.type == 'VIEW_3D']
@@ -130,6 +130,25 @@ def script():
     for tier in ('RASTER', 'ACCUMULATE'):
         t.preview_tier = tier; yield .1; settle(30); errs.append(lv().get('done', 0))
     v.shading.type = 'SOLID'; redraw(); v.shading.type = 'RENDERED'; yield .1; settle(30); errs.append(lv().get('done', 0)); check('tier and shading switches render again', min(errs) >= 32, errs)
+
+    # a card with too little memory for the whole view: a smaller picture, enlarged, instead of none (issue 10)
+    def again(): v.shading.type = 'SOLID'; redraw(); engine.last_view.clear(); v.shading.type = 'RENDERED'
+    def rest(limit=30.):
+        t0 = time.time(); redraw(); redraw()
+        while time.time() - t0 < limit and not lv().get('done', 0) >= lv().get('samples', 1) > 0: redraw()
+    def held(): return next(s for s in map(sessions.get, reversed(sessions)) if s.ctx.h).ctx.info().vramAllocated >> 20
+    for tier in ('HYBRID', 'RASTER'):
+        t.preview_tier = tier; got = {}
+        for part in (None, .7, .3):  # of what the whole view needs on top of a tiny one
+            sc.render.preview_pixel_size = '8'; again(); yield .1; rest(); low = held()
+            if part: os.environ['TAMBORA_VRAM_LIMIT_MB'] = str(int(low + (whole - low) * part))
+            try: engine.last_view.clear(); sc.render.preview_pixel_size = '1'; yield .1; rest()
+            finally: os.environ.pop('TAMBORA_VRAM_LIMIT_MB', None)
+            p = picture(); got[part] = lv()['size'], held(), srgb(p[:, :, :3]).mean((0, 1)).round(3).tolist()
+            if not part: whole = held()
+        sizes = [got[k][0][0] for k in (None, .7, .3)]; means = np.array([x[2] for x in got.values()])
+        check(f'{tier}: too little video memory gives a smaller picture, not none', sizes[0] == W > sizes[2] and sizes[0] >= sizes[1] >= sizes[2] and np.ptp(means, 0).max() < .01, got)
+    sc.render.preview_pixel_size = 'AUTO'; again(); yield .1; rest(); check('full size again once there is room', lv()['size'] == (W, H), lv()['size'])
 
     # two views, and a final render while they run
     w, (a,) = views()

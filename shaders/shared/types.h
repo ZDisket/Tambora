@@ -107,12 +107,13 @@ struct Frame {
     vec3 sceneMin; float sceneRadius; vec3 sceneMax; float rayEps;
     vec2 filmOffset; float filterWidth; uint filterType;
     uint blueNoise, lutTex, frameIndex, volumeSteps;
-    uint shadowAtlas, shadowCount, envSpecTex, envSpecMips; // tier 0: bindless slots, atlas tiles, prefiltered environment
+    uint shadowAtlas, shadowCount;          // tier 0: bindless slot, atlas tiles
+    uint envTexGlossy, envTexTransmit;      // as envTex, for reflected and for refracted rays; the same slot unless the world tells them apart (Light Path node)
     vec4 envSH[9];                                          // irradiance/pi, real SH order 2
     uint64_t film; uint filmStride, filmPasses;               // filmPasses != 0: light passes are recorded
     float filterCdf[33]; uint portalCount;                           // inverse CDF of the 1D pixel filter, in pixels; entry k stands for e * e * (3 - 2 * e), e = k / 32 ; portalCount: light portals, Light records after the lamps
     uint64_t t0Proxies;                                     // Light[]: one rectangle or sphere per emissive object, for tier 0 highlights
-    uint64_t shadowTiles, t0Lights, envPre;                 // ShadowTile[], T0Light[], prefiltered environment (vec4, ENV_PRE_W x ENV_PRE_H x ENV_PRE_LEVELS)
+    uint64_t shadowTiles, t0Lights, envPre;                 // ShadowTile[], T0Light[], prefiltered environment (vec4, ENV_PRE_W x ENV_PRE_H x ENV_PRE_LEVELS; where the world tells rays apart, three of them: diffuse, glossy, transmission)
     uint sunCount, transparentSegments;                     // suns are lights [0, sunCount)
     uint envHidden, aovCount, aovValueMask, dataSlot;       // envHidden: RAY_* kinds that do not see the world ; dataSlot: first data pass slot or ~0
     uint cryptoSlot, cryptoLevels, cryptoMask; float mistStart;  // cryptoSlot: cryptoLevels slots per requested type (mask: 1 object 2 material 4 asset)

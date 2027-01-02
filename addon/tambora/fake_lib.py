@@ -176,6 +176,7 @@ class FakeLib:
         self._floats(d, 'clampDirect', 'clampIndirect', 'filterGlossy', 'textureLodBias', 'filterWidth', 'shutterPosition', 'shutter', 'exposure', 'aoDistance', 'aoFactor', 'noiseThreshold', 'mistStart', 'mistDepth', 'samplesOverMean')
         for n, hi in (('shadows', 2), ('ao', 2), ('reflections', 3), ('indirect', 4), ('direct', 2), ('denoiser', 12), ('antialiasing', 2)): need(getattr(d, n) in (*range(hi + 1), NONE), n)
         if d.antialiasing == 2: need(d.tier in (1, 2) and s.camera['type'] <= 1 and d.width <= d.outputWidth <= 3 * d.width + 3 and d.height <= d.outputHeight <= 3 * d.height + 3 and 0 <= d.upscaleSharpness <= 1, 'upscaling')
+        need(0 <= d.upscaleSharpness <= 1 and (d.antialiasing == 2 or d.denoiser == 12 or not d.upscaleSharpness), 'upscaleSharpness')
         hashes = []
         if d.aovCount: need(d.aovHashes, 'aovHashes'); hashes = array(d.aovHashes, d.aovCount, np.uint32, 'aovHashes').tolist()
         need(d.samples > 0, 'samples'); s.aovs = hashes; s.settings = {f: getattr(d, f) for f, _ in d._fields_}; s.samples = 0; s.state = 'rendering'; self.startup %= 2  # like the real library: begin starts a new image

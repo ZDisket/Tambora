@@ -265,7 +265,7 @@ void Gpu::createDevice(const Options& o) {
     vkGetPhysicalDeviceProperties2(phys, &p2);
     if (caps.rayQuery) caps.scratchAlign = std::max(asp.minAccelerationStructureScratchOffsetAlignment, 16u);
     caps.maxAlloc = p11.maxMemoryAllocationSize; caps.timestampPeriod = props.limits.timestampPeriod; caps.subgroupSize = p11.subgroupSize;
-    std::memcpy(uuid, p11.deviceUUID, 16); caps.deviceName = props.deviceName; caps.driver = std::string(p12.driverName) + " " + p12.driverInfo;
+    std::memcpy(uuid, p11.deviceUUID, 16); luidValid = p11.deviceLUIDValid; if (luidValid) std::memcpy(luid, p11.deviceLUID, 8); caps.deviceName = props.deviceName; caps.driver = std::string(p12.driverName) + " " + p12.driverInfo;
 
     VmaVulkanFunctions vf{};
     VmaAllocatorCreateInfo ac{};

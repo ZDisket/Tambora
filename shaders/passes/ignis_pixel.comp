@@ -1,0 +1,47 @@
+#version 460
+// Ignis: everything of a block that looks at one pixel alone. a[0] X, the features. In this order, each if PARTS_ has its bit:
+// 1 ADD: X += offsets a[3] + G a[1] times the matrix a[2] (the channel attention is in it) ; 2 FEED: X += the gated pair of matrices a[4], a[5], of X normalised ; 4 NEXT: X normalised, times a[6] scales, plus the offsets after them, goes to a[7] for the 3 x 3 convolution of the next block
+// 8 POINT: X, normalised if 16 is set too, times the matrix a[6], N planes, to a[7]. Zero beside the picture in a[7].
+// matrices [n][k], then the offsets as matrices with 16 equal rows
+#include "lib/ignis.glsl"
+layout(constant_id = 4) const uint CH = 48;
+layout(constant_id = 5) const uint DO = 7;
+layout(constant_id = 6) const uint N = 2;
+const uint K = CH / 16, PARTS = SGS / M; // PARTS: invocations that share a pixel
+const bool ADD = (DO & 1u) != 0u, FEED = (DO & 2u) != 0u, NEXT = (DO & 4u) != 0u, POINT = (DO & 8u) != 0u, NORMAL = (DO & 16u) != 0u;
+MatC R[K]; shared f16vec4 sh[NSG * M * K * 4];
+uint slot(uint k, uint px) { return ((gl_SubgroupID * K + k) * M + px) * 4u; }
+void normalise() { // R to mean 0 and variance 1 over the channels of a pixel, into sh
+    [[unroll]] for (uint k = 0u; k < K; k++) coopMatStore(R[k], sh, slot(k, 0u), 4u, ROWS);
+    SGBARRIER; const uint px = gl_SubgroupInvocationID / PARTS, part = gl_SubgroupInvocationID % PARTS; float s = 0.0, q = 0.0;
+    [[unroll]] for (uint k = part; k < K; k += PARTS) [[unroll]] for (uint j = 0u; j < 4u; j++) { const vec4 v = vec4(sh[slot(k, px) + j]); s += dot(v, vec4(1)); }
+    if (PARTS > 1u) s += subgroupShuffleXor(s, 1u); if (PARTS > 2u) s += subgroupShuffleXor(s, 2u); s /= float(CH);
+    [[unroll]] for (uint k = part; k < K; k += PARTS) [[unroll]] for (uint j = 0u; j < 4u; j++) { const vec4 v = vec4(sh[slot(k, px) + j]) - s; q += dot(v, v); }
+    if (PARTS > 1u) q += subgroupShuffleXor(q, 1u); if (PARTS > 2u) q += subgroupShuffleXor(q, 2u); const float scale = inversesqrt(q / float(CH) + 1e-6);
+    [[unroll]] for (uint k = part; k < K; k += PARTS) [[unroll]] for (uint j = 0u; j < 4u; j++) sh[slot(k, px) + j] = f16vec4((vec4(sh[slot(k, px) + j]) - s) * scale);
+}
+void main() {
+    const uint x = RUN_X, y = gl_WorkGroupID.y; if (x >= W || y >= H) return; [[unroll]] for (uint n = 0u; n < K; n++) LOAD(R[n], pc.a[0], at(n, x, y), 4u);
+    if (ADD) {
+        [[unroll]] for (uint n = 0u; n < K; n++) { MatC b; LOAD(b, pc.a[3], n * 64u, 4u); R[n] += b; }
+        [[unroll]] for (uint k = 0u; k < K; k++) { MatA a; LOAD(a, pc.a[1], at(k, x, y), 4u); [[unroll]] for (uint n = 0u; n < K; n++) MULADD(a, pc.a[2], (n * K + k) * 64u, R[n]) }
+    }
+    if (FEED) {
+        normalise(); SGBARRIER; MatC g[2 * K]; [[unroll]] for (uint n = 0u; n < 2u * K; n++) LOAD(g[n], pc.a[4], (2u * K * K + n) * 64u, 4u);
+        [[unroll]] for (uint k = 0u; k < K; k++) { MatA a; coopMatLoad(a, sh, slot(k, 0u), 4u, ROWS); [[unroll]] for (uint n = 0u; n < 2u * K; n++) MULADD(a, pc.a[4], (n * K + k) * 64u, g[n]) }
+        SGBARRIER; [[unroll]] for (uint n = 0u; n < K; n++) { GATE(g[n], g[n + K]); coopMatStore(g[n], sh, slot(n, 0u), 4u, ROWS); } SGBARRIER; // a matrix of results becomes a factor through memory
+        [[unroll]] for (uint n = 0u; n < K; n++) { MatC b; LOAD(b, pc.a[5], (K * K + n) * 64u, 4u); R[n] += b; }
+        [[unroll]] for (uint k = 0u; k < K; k++) { MatA a; coopMatLoad(a, sh, slot(k, 0u), 4u, ROWS); [[unroll]] for (uint n = 0u; n < K; n++) MULADD(a, pc.a[5], (n * K + k) * 64u, R[n]) }
+        SGBARRIER;
+    }
+    if (ADD || FEED) [[unroll]] for (uint n = 0u; n < K; n++) STORE(R[n], pc.a[0], at(n, x, y), 4u);
+    if (NEXT) {
+        normalise(); const uint px = gl_SubgroupInvocationID / PARTS, part = gl_SubgroupInvocationID % PARTS; H4 s = H4(pc.a[6]), to = H4(pc.a[7]);
+        [[unroll]] for (uint k = part; k < K; k += PARTS) [[unroll]] for (uint j = 0u; j < 4u; j++) to.v[at(k, x + px, y) + j] = x + px < W ? sh[slot(k, px) + j] * s.v[k * 4u + j] + s.v[(K + k) * 4u + j] : f16vec4(0);
+    }
+    if (POINT) {
+        MatA a[K]; if (NORMAL) { normalise(); SGBARRIER; [[unroll]] for (uint k = 0u; k < K; k++) coopMatLoad(a[k], sh, slot(k, 0u), 4u, ROWS); SGBARRIER; } else [[unroll]] for (uint k = 0u; k < K; k++) LOAD(a[k], pc.a[0], at(k, x, y), 4u);
+        [[unroll]] for (uint n = 0u; n < N; n++) { MatC r; LOAD(r, pc.a[6], (N * K + n) * 64u, 4u); [[unroll]] for (uint k = 0u; k < K; k++) MULADD(a[k], pc.a[6], (n * K + k) * 64u, r)
+            if (x + M <= W) STORE(r, pc.a[7], at(n, x, y), 4u); else { coopMatStore(r, sh, slot(0u, 0u), 4u, ROWS); SGBARRIER; for (uint i = gl_SubgroupInvocationID; i < M * 4u; i += SGS) H4(pc.a[7]).v[at(n, x, y) + i] = x + (i >> 2) < W ? sh[slot(0u, 0u) + i] : f16vec4(0); SGBARRIER; } }
+    }
+}

@@ -12,6 +12,7 @@ def script():
     ctxs.Context.__init__ = init; shaders.prepare_scene(sc, bpy.context.view_layer)
     busy = lambda: sum(shaders._status(c).running for c in made if c.h)
     yield from until(busy, 10); yield 1.; n = busy(); check('shaders are being compiled when Blender quits', n > 0, n)
+    if 'clash' in sys.argv: yield 15.; check('shaders compile beside a library with the same names', True)  # a wrong name ends Blender here
     print(f'QUIT {time.time()}', flush=True); tambora.unregister()  # Blender switches every add-on off when it quits
 
 

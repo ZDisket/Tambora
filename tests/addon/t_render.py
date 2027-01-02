@@ -209,8 +209,8 @@ def same_places():
 def over_time():
     """Which way of rendering an animation takes, and that Denoise Over Time never leaves its few samples to a denoiser that needs more."""
     from tambora import context
-    sc = reset(); cam = camera(sc); cam = sc.camera; bpy.ops.mesh.primitive_cube_add(); cube = bpy.context.object; t = sc.tambora; t.samples = 0; sc.frame_start, sc.frame_end = 1, 2; sc.render.filepath = str(OUT / 'over_'); f = lib(); seen = []; orig = f.tbRenderEnd
-    def spy(h): c = recorded_ctx(h); seen.append((int(c.settings['denoiser']), int(c.done))); return orig(h)
+    sc = reset(); cam = camera(sc); cam = sc.camera; bpy.ops.mesh.primitive_cube_add(); cube = bpy.context.object; t = sc.tambora; t.samples = 0; sc.frame_start, sc.frame_end = 1, 2; sc.render.filepath = str(OUT / 'over_'); f = lib(); seen = []; sharpness = [0]; orig = f.tbRenderEnd
+    def spy(h): c = recorded_ctx(h); sharpness[:] = [c.settings['upscaleSharpness']]; seen.append((int(c.settings['denoiser']), int(c.done))); return orig(h)
     f.tbRenderEnd = spy
     def go(tier, animation='AUTO', denoiser='AUTO'): t.tier, t.animation, t.denoiser = tier, animation, denoiser; seen.clear(); render(animation=True); return list(seen)
     try:
@@ -221,6 +221,7 @@ def over_time():
         x = go('ULTRA', 'GATHER'); check('Ultra Speed, shared light when asked for: 64 samples', x == [(8, 64)] * 2, x)
         x = go('ULTRA', denoiser='OIDN'); check('Ultra Speed, Automatic, with Open Image Denoise chosen by hand: shared light', x == [(8, 64)] * 2, x)
         x = go('HYBRID'), go('FULL'); check('Speed and Quality, Automatic: every frame on its own', [[v[1] for v in y] for y in x] == [[8, 8], [32, 32]] and all(v[0] in (2, 3) for y in x for v in y), x)
+        sharp = lambda *k: (go(*k), round(float(sharpness[0]), 3))[1]; t.animation_sharpness = .7; x = sharp('ULTRA'), sharp('ULTRA', 'GATHER'), sharp('FULL'); t.property_unset('animation_sharpness'); check('Sharpening reaches the library where it denoises over time, and nowhere else', x == (.7, 0, 0) and abs(sharp('ULTRA') - .3) < 1e-3, x)
         x = go('HYBRID', 'STEADY'); check('Speed, denoised over time when asked for', x == [(12, 32), (12, 8)], x)
         cube.is_shadow_catcher = True; x = go('ULTRA'); check('a shadow catcher: shared light with 64 samples', x == [(8, 64)] * 2, x); cube.is_shadow_catcher = False
         cam.data.type = 'PANO'; x = go('ULTRA'); check('a panorama: 64 samples', x == [(8, 64)] * 2, x); cam.data.type = 'PERSP'

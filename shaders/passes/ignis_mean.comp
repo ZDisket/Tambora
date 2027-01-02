@@ -1,0 +1,18 @@
+#version 460
+// Ignis, channel attention. LAST false: adds up 256 sums each ; true: the mean over the picture, its matrix, and the weights of the convolution after it scaled with the result.
+// a[0] sums, a[1] fewer sums (LAST: scaled weights), a[2] matrix [n][k] and offsets, a[3] weights of the convolution [n][k] ; u[3] number of sums
+#define IGNIS_NO_MATRICES
+#include "lib/ignis.glsl"
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint CH = 48;
+layout(constant_id = 1) const bool LAST = false;
+shared vec4 mean[CH / 4], factor[CH / 4];
+void main() {
+    const uint i = gl_LocalInvocationIndex, g = gl_WorkGroupID.x, C4 = CH / 4, K = CH / 16; vec4 s = vec4(0);
+    if (i < C4) { for (uint n = g * 256u; n < min((g + 1u) * 256u, pc.u[3]); n++) s += Fl4(pc.a[0]).v[n * C4 + i]; if (!LAST) { Fl4(pc.a[1]).v[g * C4 + i] = s; return; } mean[i] = s / (float(W) * float(H)); }
+    if (!LAST) return;
+    barrier(); H4 w = H4(pc.a[2]), third = H4(pc.a[3]);
+    if (i < C4) { s = vec4(w.v[K * K * 64u + i]); for (uint c = 0u; c < CH; c++) s += mean[c >> 2][c & 3u] * vec4(w.v[((i >> 2) * K + (c >> 4)) * 64u + (c & 15u) * 4u + (i & 3u)]); factor[i] = s; }
+    barrier();
+    for (uint n = i; n < K * K * 64u; n += 64u) { const uint c = ((n >> 6) % K) * 16u + ((n & 63u) >> 2); H4(pc.a[1]).v[n] = f16vec4(vec4(third.v[n]) * factor[c >> 2][c & 3u]); }
+}

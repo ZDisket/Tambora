@@ -77,6 +77,7 @@ struct Scene {
     void commit(const Buffer& luts);
     void posesAt(float t, std::vector<gpu::Affine>& m) const { for (size_t k = 0; k < movers.size(); k++) m[moverIds_[k]] = movers[k].at(t); } // the moving instances at a shutter time
     void buildTlas(float shutterTime); // brings instances, deforming meshes and the TLAS to a shutter time (0..1)
+    double nearHalf(const double* eye) const; // distance within which half of the objects are, from a sample of them ; 0: nothing there
     void setGlassShadows(uint32_t mode) { if (glassTint_ != (mode == 1)) { glassTint_ = mode == 1; tlasDirty_ = tlasAll_ = true; } } // tinted: shadow rays must stop at refractive surfaces
     void fill(gpu::Frame& f) const;    // scene part of the frame constants
     // Out of memory: halves the largest 2D texture (dropping its finest mip level). False when nothing worth it is left or `need` bytes cannot be reached
@@ -101,7 +102,7 @@ struct Scene {
     VkAccelerationStructureKHR tlas = VK_NULL_HANDLE; VkDeviceAddress tlasAddr = 0;
     gpu::Camera cam{};
     tbWorldDesc world{};
-    Image envImg; uint32_t envSlot = ~0u, envW = 0, envH = 0; float envAvg[3] = {0, 0, 0}, envPick = 0; gpu::vec4 envSH[9] = {}; RawVec<gpu::AliasEntry> envAlias; std::vector<gpu::vec4> envPx; bool envConst = true;
+    Image envImg, envFor_[2]; uint32_t envSlot = ~0u, envSlotFor[2] = {~0u, ~0u} /* the sky for reflected and for refracted rays, where it is another one */, envW = 0, envH = 0; float envAvg[3] = {0, 0, 0}, envPick = 0; gpu::vec4 envSH[9] = {}; RawVec<gpu::AliasEntry> envAlias; std::vector<gpu::vec4> envPx; bool envConst = true;
     struct Emitter { uint32_t first = 0, count = 0; double power = 0; gpu::Light proxy{}; }; // one per emissive object: triangles [first, first + count) of emTris
     bool wantEmitters = false, haveEmitters_ = false; // only the raster tier reads the next line: reading it back took 70 ms with 1.8 million triangles
     std::vector<Emitter> emitters; RawVec<gpu::EmTri> emTris; RawVec<float> emPos, emCdf; // emPos: 9 floats per triangle ; emCdf: running power inside its emitter
@@ -131,7 +132,7 @@ private:
     std::vector<ImageRes> images_;
     std::vector<MatRes> matRes_;
     std::vector<tbLight> lampInputs_;
-    std::vector<uint32_t> lightLinks_; std::vector<uint32_t> matTable_;
+    std::vector<uint32_t> lightLinks_; std::vector<gpu::Affine> lampSpace_; /* world to lamp */ std::vector<uint32_t> matTable_;
     // What the draw lists, bounds and ray tracing structures were made from, by instance, so that a few that move among very many do not make everything anew (commitMoved)
     RawVec<float> box_; RawVec<uint64_t> mark_; std::vector<uint32_t> entryFirst_, entry_, touched_ /* sent again */, moved_ /* and somewhere else */, tlasRows_; bool tlasAll_ = true; // entry_[entryFirst_[i]..]: places of instance i in remap ; tlasAll_: more than tlasRows_ is out of date
     void instanceBox(uint32_t i); void entryBox(size_t e); void bounds(); void commitMoved(); VkAccelerationStructureInstanceKHR tlasInstance(uint32_t i, const gpu::Affine* at) const;

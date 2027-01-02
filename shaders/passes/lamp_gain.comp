@@ -8,14 +8,15 @@
 #include "lib/surface.glsl"
 #include "lib/vm.glsl"
 #include "lib/lights.glsl"
+#include "lib/lamp_surface.glsl"
 layout(local_size_x = 64) in;
 layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer RwGain { float v; };
 void main() {
     uint id = gl_GlobalInvocationID.x; if (id >= F.lightCount) return; RwGain o = RwGain(pc.p[0] + 4ul * id); o.v = 1.0; Light l = getLight(id); if (l.pc == NONE) return;
     float d = l.type == LIGHT_SUN ? 1e30 : 0.25 * F.sceneRadius, sum = 0.0; const uint n = 64u; // a typical distance: matters only for light falloff nodes
     for (uint k = 0u; k < n; k++) {
-        vec2 u = fract(vec2(0.5) + float(k) * vec2(0.7548776662466927, 0.5698402909980532)); float z = l.type >= LIGHT_RECT || l.type == LIGHT_SPOT ? u.x : 1.0 - 2.0 * u.x, r = sqrt(max(0.0, 1.0 - z * z)), ph = TWO_PI * u.y; vec3 t, b; basis(l.dir, t, b);
-        ShadeData s; s.N = s.Ng = s.I = l.type == LIGHT_SUN ? l.dir : r * cos(ph) * t + r * sin(ph) * b + z * l.dir; s.P = l.pos; s.Pobj = s.P; s.Nobj = s.N; s.dPdx = s.dPdy = vec3(0); s.bary = u.yx; s.dbdx = s.dbdy = vec2(0); s.inst = s.mesh = s.material = NONE; s.prim = id; s.backface = false; s.time = 0.0; s.volumeDensity = vec3(0); s.rayLength = d; s.coneWidth = 0.0;
+        vec2 u = fract(vec2(0.5) + float(k) * vec2(0.7548776662466927, 0.5698402909980532)); float z = l.type == LIGHT_SPOT ? mix(1.0, max(l.spotCos, 0.0), u.x) : l.type >= LIGHT_RECT ? u.x : 1.0 - 2.0 * u.x, r = sqrt(max(0.0, 1.0 - z * z)), ph = TWO_PI * u.y; vec3 t, b; basis(l.dir, t, b);
+        ShadeData s; s.N = s.Ng = s.I = l.type == LIGHT_SUN ? l.dir : r * cos(ph) * t + r * sin(ph) * b + z * l.dir; s.P = l.pos; s.Pobj = s.P; s.Nobj = s.N; s.dPdx = s.dPdy = vec3(0); s.bary = u.yx; s.dbdx = s.dbdy = vec2(0); s.inst = s.mesh = s.material = NONE; s.prim = id; s.backface = false; s.time = 0.0; s.volumeDensity = vec3(0); s.rayLength = d; s.coneWidth = 0.0; lampSurface(l, s);
         s.pathFlags = PF_SHADOW | PF_REFLECT | PF_DIFFUSE; s.depth = 1u; s.diffuseDepth = s.glossyDepth = s.transmitDepth = s.transparentDepth = 0u; Bsdf f; bsdfInit(f, s.Ng, true); f.Ns = s.N; vmSurface(l.pc, s, f); vec3 e = max(f.emission, vec3(0)); if (finite3(e)) sum += lum(e);
     }
     if (sum > 0.0) o.v = sum / float(n); // black at every sample: keep the plain energy, a small bright spot may exist

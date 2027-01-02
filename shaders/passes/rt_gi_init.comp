@@ -7,7 +7,7 @@ void main() {
     uvec2 px = gl_GlobalInvocationID.xy; if (px.x >= F.width || px.y >= F.height) return; uint i = px.y * F.width + px.x; ResGI r = ResGI(vec3(0), 0u, uvec2(0), 0.0, 0.0, NONE, 0u); Surf s = SURF(RT.surf, i);
     if (pc.u[0] != 0u) {
         uvec2 o = uvec2(RT.frame & 1u, RT.frame >> 1 & 1u), q = (px & ~1u) + o; if ((surfFlags(s) & (SF_HALF | SF_GI)) != (SF_HALF | SF_GI) || q == px) return;
-        if (q.x < F.width && q.y < F.height) { uint j = q.y * F.width + q.x; Surf t = SURF(RT.surf, j); if ((surfFlags(t) & SF_HALF) != 0u && pairOk(s, t)) { r = GI(RT.gi, j); if (r.W > 0.0 && !reconnectable(s, -GBUF(i).D, r)) r.W = 0.0; GI(RT.gi, i) = r; return; } }
+        if (q.x < F.width && q.y < F.height) { uint j = q.y * F.width + q.x; Surf t = SURF(RT.surf, j); if ((surfFlags(t) & SF_HALF) != 0u && pairOk(s, t)) { if (X2R(j).kind == X2_TAIL) { X2R(i).kind = X2_TAIL; X2R(i).Ls = X2R(j).Ls; return; } /* its ray went through glass: no x2 to share, but its light */ r = GI(RT.gi, j); if (r.W > 0.0 && !reconnectable(s, -GBUF(i).D, r)) r.W = 0.0; GI(RT.gi, i) = r; return; } }
         Rng g = rngInit(px, F.sampleIndex, F.seed, 720u); vec3 B; if (cacheRead(s.P, unpackN(s.Ng), rand2(g), B)) { X2R(i).kind = X2_TAIL; X2R(i).Ls = packC(clampContribution(B, true)); } return;
     }
     if ((surfFlags(s) & SF_GI) != 0u) {

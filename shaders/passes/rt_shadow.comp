@@ -1,10 +1,21 @@
 #version 460
+// VARIANT GLASS -DGLASS=1
 // Shadow rays of light samples taken at x2: the surviving light goes into the pixel's X2 record
+#ifdef GLASS
+#include "lib/trace_glass.glsl"
+#else
 #include "lib/vm_entry.glsl"
+#endif
 #include "lib/trace.glsl"
 #include "lib/rt_visibility.glsl"
 layout(local_size_x = 64) in;
 void main() { // p[0] shadow requests, p[3] counters
     if (QUEUE_INDEX >= U32(pc.p[3] + 4ul * CNT_SHADOW).v) return; ShadowReq r = ShadowBuf(pc.p[0] + SZ_SHADOW * QUEUE_INDEX).r;
-    vec3 V = r.tmax < 0.0 ? vec3(1) : traceShadowLinked(r.O, r.D, 0.0, r.tmax, r.width, r.spread, lightBlockers(r.light & 0x7fffffffu)); if (maxc(V) <= 0.0) return; if (r.tmax >= 0.0) V *= mediaLeft(r.O, r.D, r.tmax, r.pixel * 5u + 4u); X2R(r.pixel).Ld = packC(unpackC(X2R(r.pixel).Ld) + r.Ldiff * V); X2R(r.pixel).Ls = packC(max(r.L - r.Ldiff, vec3(0)) * V);
+    
+#ifdef GLASS
+    vec3 V = r.tmax < 0.0 ? vec3(1) : traceGlass(r.O, r.D, r.tmax, r.width, r.spread, float(r.cat >> 16) / 65535.0, lightBlockers(r.light & 0x7fffffffu));
+#else
+    vec3 V = r.tmax < 0.0 ? vec3(1) : traceShadowLinked(r.O, r.D, 0.0, r.tmax, r.width, r.spread, lightBlockers(r.light & 0x7fffffffu));
+#endif
+    if (maxc(V) <= 0.0) return; if (r.tmax >= 0.0) V *= mediaLeft(r.O, r.D, r.tmax, r.pixel * 5u + 4u); X2R(r.pixel).Ld = packC(unpackC(X2R(r.pixel).Ld) + r.Ldiff * V); X2R(r.pixel).Ls = packC(max(r.L - r.Ldiff, vec3(0)) * V);
 }

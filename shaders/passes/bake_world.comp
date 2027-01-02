@@ -1,5 +1,5 @@
 #version 460
-// World shader -> equirectangular radiance map used for lighting and importance sampling. 2x2 samples per texel.
+// World shader -> equirectangular radiance map used for lighting and importance sampling. 2x2 samples per texel. u[2]: the rays it is for (PF_*), as the Light Path node sees them
 #define MAX_LOBES 1
 #define VM_EMISSION_ONLY 1
 #define VM_NO_RAYS 1
@@ -11,7 +11,7 @@ void body(BSDF_REF Bsdf b) { // p[0] out vec4 ; u[0] w, u[1] h
     uvec2 px = gl_GlobalInvocationID.xy; if (px.x >= pc.u[0] || px.y >= pc.u[1]) return; vec3 sum = vec3(0);
     for (uint k = 0u; k < 4u; k++) {
         vec3 d = equirectToDir((vec2(px) + vec2(0.25) + 0.5 * vec2(k & 1u, k >> 1)) / vec2(pc.u[0], pc.u[1])); ShadeData s; s.P = d * 1e6; s.Pobj = s.P; s.N = s.Ng = s.I = -d; s.Nobj = s.N; s.dPdx = vec3(TWO_PI / float(pc.u[0])); s.dPdy = vec3(0); s.bary = s.dbdx = s.dbdy = vec2(0);
-        s.inst = s.prim = s.mesh = s.material = NONE; s.backface = false; s.rayLength = -1.0; s.coneWidth = 0.0; s.pathFlags = PF_DIFFUSE | PF_REFLECT; s.depth = s.diffuseDepth = 1u; s.glossyDepth = s.transmitDepth = s.transparentDepth = 0u; s.time = 0.0; s.volumeDensity = vec3(0);
+        s.inst = s.prim = s.mesh = s.material = NONE; s.backface = false; s.rayLength = -1.0; s.coneWidth = 0.0; s.pathFlags = pc.u[2]; s.depth = 1u; s.diffuseDepth = (pc.u[2] & PF_DIFFUSE) != 0u ? 1u : 0u; s.glossyDepth = (pc.u[2] & (PF_GLOSSY | PF_TRANSMIT)) == PF_GLOSSY ? 1u : 0u; s.transmitDepth = (pc.u[2] & PF_TRANSMIT) != 0u ? 1u : 0u; s.transparentDepth = 0u; s.time = 0.0; s.volumeDensity = vec3(0);
         bsdfInit(b, s.Ng, true); vmSurface(F.envPc, s, b); if (finite3(b.emission)) sum += max(b.emission, vec3(0));
     }
     RwV4(pc.p[0] + 16ul * (uint64_t(px.y) * pc.u[0] + px.x)).v = vec4(sum * 0.25, 1);

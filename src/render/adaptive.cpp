@@ -109,11 +109,11 @@ void Renderer::denoise() {
     const auto t = std::chrono::steady_clock::now(); const VkDeviceSize k = (VkDeviceSize)w_ * h_ * 16; const auto took = [&] { gr_.addTiming("denoise", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count()); };
     const auto keep = [&](uint64_t images) { std::vector<float> more; const float* v = resolveView(0, 0, 11, more, images); clean_.resize((size_t)w_ * h_ * 4); copyBig(clean_.data(), v, k); };
     const auto roomy = [&](auto&& f) { // true: done. Too little memory: once more with that of the rays
-        for (bool again = false;; again = true) { try { if (f()) return true; if (!oidn_.tight()) return false; } catch (const Error& e) { gr_.drop(); clean_.clear(); if (e.code != Err::OutOfMemory) throw; } catch (const std::bad_alloc&) { gr_.drop(); clean_.clear(); return false; } if (again || !spare()) return false; } };
+        for (bool again = false;; again = true) { try { if (f()) return true; if (!oidn_.tight()) return false; } catch (const Error& e) { gr_.drop(); clean_.clear(); if (e.code != Err::OutOfMemory) throw; } catch (const std::bad_alloc&) { gr_.drop(); clean_.clear(); return false; } if ((again || !spare()) && !dropIgnis()) return false; } };
     if (steady_ && !gathered_) {
         if (roomy([&] { if (!images3_) images3_ = g_.buffer(4 * k, "denoiser images"); if (!steady(images3_, 3 * k)) return false;
             Push pu{}; pu.p[0] = images3_.addr; pu.u[1] = gpu::FS_COMBINED; pu.u[3] = 1; pu.u[4] = done_; std::vector<Graph::Ref> u = {Graph::r(film_, Use::CompR), Graph::r(images3_, Use::CompW)}; if (adapt_) u.push_back(Graph::r(adapt_, Use::CompR)); full("resolve", "film_resolve.comp", pu, std::move(u)); keep(images3_.addr); return true; })) { sc_.poseSeen = sc_.posed; took(); return; }
-        film3_.reset(); g_.destroy(images3_);
+        film3_.reset(); ignis_.reset(); g_.destroy(images3_);
     }
     if (gather_ && !gathered_ && !rtLive()) roomy([&] { gather(past_, nullptr, 0); return true; }); // without room for it every frame stays on its own
     std::vector<float> c, a, n; const uint32_t look = f_.catcherSlot != ~0u ? 9 : 1;
