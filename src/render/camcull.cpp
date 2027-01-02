@@ -13,8 +13,23 @@ struct Chunk { uint32_t inst, box, firstTri, tris; }; struct Slot { uint32_t ins
 constexpr uint32_t kPer = 128, kRow = 1024, kEnough = 3000000, kMost = 64000000; // kPer, kRow: as in cam_cull.comp ; kEnough: below, drawing everything costs less than the passes here (BMW: 1.7 million triangles, 0.2 ms) ; kMost: the list takes 4 bytes per triangle
 } // namespace
 
+bool Renderer::preferPrimaryRays(bool live) const {
+    const char* noPr = std::getenv("TAMBORA_NO_PRIMARY_RAYS");
+    if (live || set_.tier == 0 || !g_.caps.rayQuery || (noPr && *noPr && *noPr != '0')) return false;
+    const char* e = std::getenv("TAMBORA_PRIMARY_RAYS");
+    if (e && *e == '0') return false;
+    if (e && std::strcmp(e, "1") == 0) return true;
+    const uint64_t limit = e && *e && std::strcmp(e, "auto") != 0 ? std::strtoull(e, nullptr, 10) : kMost;
+    uint64_t tris = 0;
+    for (const auto& d : sc_.lists[Scene::ListCamera].draws)
+        if (!(sc_.meshes[d.mesh].rec.flags & MESH_FIBRES))
+            tris += (uint64_t)d.count * sc_.meshes[d.mesh].rec.triCount;
+    return tris > limit;
+}
+
 // The clusters of the camera's list; called when a picture begins, outside the frame that is recorded once and run again.
 void Renderer::camClusters() {
+    if (set_.tier > 0 && !plan().raster) { freeCamCull(); return; }
     CamCull& C = cam_; const auto& l = sc_.lists[Scene::ListCamera]; const char* e = std::getenv("TAMBORA_CAM_CULL"); const uint64_t enough = e ? std::strtoull(e, nullptr, 10) : kEnough; const bool still = !(rt_ && rt_->live); if (!still && !C.parts.empty() && C.uploaded == sc_.listVersion) return; C.parts.clear(); // still valid: only the camera moved
     uint64_t tris = 0; for (auto& d : l.draws) if (!(sc_.meshes[d.mesh].rec.flags & MESH_FIBRES)) tris += (uint64_t)d.count * sc_.meshes[d.mesh].rec.triCount;
     if (!tris || tris < enough || tris > kMost || f_.cam.type > CAM_ORTHO || std::getenv("TAMBORA_NO_CULL")) { freeCamCull(); return; }

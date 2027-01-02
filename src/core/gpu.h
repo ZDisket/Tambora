@@ -79,7 +79,8 @@ struct GpuCaps {
     uint32_t scratchAlign = 128;
     uint64_t maxAlloc = ~0ull; // largest single allocation the driver promises
     float timestampPeriod = 1.f;
-    uint32_t subgroupSize = 32;
+    uint32_t subgroupSize = 32, minSubgroupSize = 32, maxSubgroupSize = 32;
+    bool computeSubgroupControl = false;
     std::string deviceName, driver;
 };
 

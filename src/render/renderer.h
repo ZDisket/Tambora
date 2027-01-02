@@ -94,6 +94,7 @@ private:
     // camcull.cpp: the triangles that the camera sees
     struct CamCull { Buffer chunks, slotBuf, boxes, seen, todo, seenList, todoList, tris, counts, first, list, cmds, hzb; struct Part { uint32_t draw, slot, slots; bool alpha; }; std::vector<Part> parts; uint32_t chunkCount = 0, slotCount = 0; uint64_t key = 0, uploaded = ~0ull; } cam_; // parts: what is drawn one after the other, slots == 0: a draw of the list as it is (strands)
     void camClusters(); void camVis(); void freeCamCull();
+    bool preferPrimaryRays(bool live) const;
     void lightShapes();
     void setupLights(uint32_t sample); void rasterShadows(); void glassTint(); void tier0Sample();
     std::vector<gpu::ShadowTile> tiles_; uint64_t cullNote_ = ~0ull; // the shadow views of this frame, for culling
