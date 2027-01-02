@@ -91,6 +91,8 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL onDebug(VkDebugUtilsMessageSeverityFlagBit
 // The function pointers are shared by all devices of the process. The driver's own fit each of them, but with validation a layer sits between: a device without it (the background shader compiler's)
 // must not replace them, or the layer's wrapped handles reach the driver and the debug functions are gone. Those of the validated device go through the loader, which looks at the device: they fit both.
 static std::atomic<bool> layered{false};
+// The same with more than one card: the functions of one driver do not fit the devices of another, and a render can go on with one card while the 3D view moves to the next.
+static std::atomic<bool> several{false};
 static VkApplicationInfo appInfo() { VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO}; ai.pApplicationName = "Tambora"; ai.pEngineName = "Tambora"; ai.apiVersion = VK_API_VERSION_1_3; return ai; }
 static void loadVulkan() {
     if (volkInitialize() != VK_SUCCESS) throw Error(Err::NoDevice, "no Vulkan loader found; install a GPU driver with Vulkan 1.3 support");
@@ -181,7 +183,8 @@ static int pickCard(const std::vector<Gpu::Card>& all, const Gpu::Options& o, bo
 }
 
 void Gpu::createDevice(const Options& o) {
-    const auto all = cardsOf(inst); bool lost = false; const Card& card = all[pickCard(all, o, lost)];
+    const auto all = cardsOf(inst); if (std::count_if(all.begin(), all.end(), [](const Card& c) { return c.usable; }) > 1) several = true;
+    bool lost = false; const Card& card = all[pickCard(all, o, lost)];
     if (lost) note(std::string("The graphics card chosen in the preferences was not found: ") + card.props.deviceName + " is used");
     phys = card.device;
     vkGetPhysicalDeviceProperties(phys, &props);
@@ -285,7 +288,7 @@ void Gpu::createDevice(const Options& o) {
     dc.queueCreateInfoCount = vfam == UINT32_MAX ? 1 : 2; dc.pQueueCreateInfos = qi; dc.enabledExtensionCount = (uint32_t)de.size(); dc.ppEnabledExtensionNames = de.data();
     VkResult made; for (int t = 0; (made = vkCreateDevice(phys, &dc, nullptr, &dev)) == VK_ERROR_INITIALIZATION_FAILED && t < 8; t++) std::this_thread::sleep_for(std::chrono::milliseconds(250)); // the driver refuses for a moment while many processes create devices
     VKC(made);
-    if (o.validation) volkLoadInstance(inst); else if (!layered) volkLoadDevice(dev);
+    if (o.validation || (several && !layered)) volkLoadInstance(inst); else if (!layered) volkLoadDevice(dev);
     vkGetDeviceQueue(dev, qfam, 0, &queue); if (qi[0].queueCount > 1) vkGetDeviceQueue(dev, qfam, 1, &sideQueue); if (vfam != UINT32_MAX) vkGetDeviceQueue(dev, vfam, 0, &vqueue);
 
     VkPhysicalDeviceAccelerationStructurePropertiesKHR asp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};

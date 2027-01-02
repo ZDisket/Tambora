@@ -44,7 +44,8 @@ tbResult tbCards(tbCard* out, uint32_t* count) {
     return guard([&] {
         if (!count || (*count && !out)) throw tb::Error(tb::Err::BadArgument, "null pointer");
         const uint32_t room = *count; *count = 0;
-        for (const auto& c : tb::Gpu::cards()) if (c.usable) {
+        const auto all = tb::Gpu::cards(); auto real = [](const tb::Gpu::Card& c) { return c.usable && c.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU; }; const bool any = std::any_of(all.begin(), all.end(), real);
+        for (const auto& c : all) if (any ? real(c) : c.usable) { // Vulkan in software is no card, unless there is nothing else
             if (*count < room) { tbCard& t = out[*count]; check(&t); t.rayQuery = c.rayQuery; t.vram = c.vram; std::snprintf(t.name, sizeof t.name, "%s", c.props.deviceName); std::snprintf(t.id, sizeof t.id, "%s", c.id.c_str()); }
             ++*count;
         }

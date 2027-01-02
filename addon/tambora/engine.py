@@ -104,6 +104,7 @@ def messages(new, notes):
 class TamboraRender(bpy.types.RenderEngine):
     bl_idname = 'TAMBORA'; bl_label = 'Tambora'
     off = False  # a view that lost the graphics card
+    card = None  # the chosen card when this view last read its scene, also if it failed there
     bl_use_preview = True; bl_use_eevee_viewport = True; bl_use_postprocess = True; bl_use_shading_nodes_custom = False; bl_use_custom_freestyle = False; bl_use_spherical_stereo = False
 
     def __init__(self, *args, **kwargs):
@@ -347,7 +348,7 @@ class TamboraRender(bpy.types.RenderEngine):
         if self.heard.get(g) == n and dna.pending(depsgraph): self.late = True; return  # another shading, of which Blender tells before it brings its scene up to date (view3d_main_region_listener): what was deleted is still in there. It calls again when that is done
         self.heard[g] = n; self.late = False
         try:
-            s = self._open('view', depsgraph.scene); ex = s.exporter; first = self.view_state is None; vs = self.view_state = self.view_state or ViewState(); sh = context.space_data.shading
+            self.card = chosen_card(); s = self._open('view', depsgraph.scene); ex = s.exporter; first = self.view_state is None; vs = self.view_state = self.view_state or ViewState(); sh = context.space_data.shading
             rendered = sh.type == 'RENDERED'; ex.use_lights = sh.use_scene_lights_render if rendered else sh.use_scene_lights; ex.use_sums = False; ex.hair_shape = hair_shape(depsgraph.scene)
             updated = None if first else Exporter.changes(depsgraph); warn = Warnings(); options = (ex.use_lights, ex.hair_shape)
             if options != vs.options: updated = None; vs.options = options
@@ -371,6 +372,7 @@ class TamboraRender(bpy.types.RenderEngine):
         self.box.reading = None; s = self.session; ex = s.exporter; full, studio, rays = vs.note
         if studio: ex.warn.add('Studio lights are not supported in the viewport: the scene world is used')
         if rays and not s.ctx.ray_query: ex.warn.add(NO_RT)
+        for l in s.ctx.notes(): ex.warn.note(l)
         self._warnings(ex.warn); vs.dirty |= ex.touched; vs.stopped = 0; self.error = None; last_view.clear(); last_view.update(ex.stats, full=full); return True
 
     def _view_fail(self, e):
@@ -382,9 +384,9 @@ class TamboraRender(bpy.types.RenderEngine):
         self._release(); self.view_state = None
 
     def view_draw(self, context, depsgraph):
+        if not self.off and self.card not in (None, chosen_card()): self._release(); self.view_state = None; return self.view_update(context, depsgraph)  # another graphics card was chosen
         if self.session is None or self.view_state is None: return
         try:
-            if self.session.options[2] != chosen_card(): self._release(); self.view_state = None; return self.view_update(context, depsgraph)  # another graphics card was chosen
             self._view_draw(context, depsgraph)
         except Exception as e: self._view_fail(e)
 

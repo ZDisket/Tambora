@@ -39,7 +39,7 @@ class _State:
         self.opcodes = {}   # (kind, uid) -> bits of the instructions the program may use
         self.known = 0; self.wide = False  # instructions of the file as it was read; wide: an edit brought others, see _widen()
         self.dirty = set(); self.groups = False; self.objects = True; self.blocks = {}; self.touched = set(); self.sigs = {}; self.settings = False; self.sent = None; self.whole = False; self.last_edit = 0.; self.timer = False; self.engine = {}; self.status = None; self.idle_since = None
-        self.worker = self.step = None
+        self.worker = self.step = None; self.card = ''  # the card the context is for
         self.spent = deque(maxlen=128)  # main-thread milliseconds per worked-out edit (tests)
 
 
@@ -54,11 +54,17 @@ def _with_ctx(fn):
         except B.TamboraError as e: S.failed = str(e); S.sent = None
 
     def make(path, card):
-        try: c = context.Context(card=card, cache=path)
-        except Exception as e:
+        while True:
+            try: c = context.Context(card=card, cache=path)
+            except Exception as e:
+                with S.lock:
+                    if S.card != card: card = S.card; continue
+                    S.failed = str(e); S.sent = None; S.making = False; S.todo.clear()
+                return
             with S.lock:
-                S.failed = str(e); S.sent = None; S.making = False; S.todo.clear()
-            return
+                if S.card == card: break
+                card = S.card  # another was chosen meanwhile
+            c.close()
         with S.lock:
             S.ctx, S.making, todo, S.todo = c, False, S.todo, []
             for request in todo: submit(c, request)
@@ -68,12 +74,12 @@ def _with_ctx(fn):
         if S.ctx is not None: submit(S.ctx, fn); _poll_soon(); return
         S.todo.append(fn)
         if S.making: return
-        S.making = True
+        S.making = True; S.card = context.chosen_card()
         if MAIN_THREAD_DEVICE:
-            make(context.cache_dir(), context.chosen_card()); _poll_soon(); return
+            make(context.cache_dir(), S.card); _poll_soon(); return
         try:
             # Blender's user_resource and preferences must be queried on the main thread.
-            S.worker = threading.Thread(target=make, args=(context.cache_dir(), context.chosen_card()), name='tambora shaders', daemon=True)
+            S.worker = threading.Thread(target=make, args=(context.cache_dir(), S.card), name='tambora shaders', daemon=True)
             S.worker.start()
         except Exception as e:
             S.failed = str(e); S.sent = S.worker = None; S.making = False; S.todo.clear()
@@ -436,12 +442,14 @@ class TAMBORA_OT_prepare_shaders(bpy.types.Operator):
         return {'FINISHED'}
 
 
+_card_menus = {}  # Blender does not keep the texts of a menu made by a function
 def _card_items(self, _):
-    """Blender does not keep the texts: they live in the list of the function."""
-    found = context.cards(); names = [c[1] for c in found]; best = 'Tambora takes the ray tracing card with the most memory'
+    found = context.cards(); key = tuple(found), self.card
+    if key in _card_menus: return _card_menus[key]
+    names = [c[1] for c in found]; best = 'Tambora takes the ray tracing card with the most memory'
     items = [('AUTO', 'Automatic', best)] + [(i, f'{n} ({names[:k].count(n) + 1})' if names.count(n) > 1 else n, f'{v / 2 ** 30:.0f} GB of video memory' + ('' if rt else ', no ray tracing: only the Raster quality')) for k, (i, n, v, rt) in enumerate(found)]
     if self.card and self.card not in [c[0] for c in found]: items.append((self.card, 'Card Not Found', f'The chosen card is not in this computer any more. {best}'))
-    _card_items.kept = [(*t, k) for k, t in enumerate(items)]; return _card_items.kept
+    _card_menus[key] = [(*t, k) for k, t in enumerate(items)]; return _card_menus[key]
 
 
 def _card_get(self): return next((t[3] for t in _card_items(self, None) if t[0] == self.card), 0)
@@ -453,7 +461,7 @@ def _card_set(self, n): t = _card_items(self, None)[n]; self.card = '' if n == 0
 def _card_changed(self, _):
     """What is idle goes, with its video memory; a 3D view sees at its next redraw that it is on the wrong card (engine.view_draw)."""
     context.drop()
-    with S.lock: c, S.ctx, S.sent, S.status = S.ctx, None, None, None
+    with S.lock: c, S.ctx, S.sent, S.status, S.card = S.ctx, None, None, None, self.card
     if c is not None: c.close()
     _redraw()
     for w in bpy.context.window_manager.windows:
