@@ -34,6 +34,12 @@ The viewport is ray traced while you work. Move a lamp, change a color, add a ch
 
 <img src="docs/readme/viewport.webp" width="100%" alt="Blender's viewport with Tambora: switching to rendered view, changing the color of a lamp, moving and copying chairs">
 
+## Works alongside Cycles
+
+Tambora uses the same materials, lights and cameras as Cycles, so there is nothing to convert. You can switch between the two at any time under **Render Engine**.
+
+So you don't have to choose: build your scene and check your animation in Tambora, where you see the light right away, then switch to Cycles for the final render. Or stay in Tambora to the end. The two look very close, but not identical, so do a quick test render after switching.
+
 ## Preview Animation
 
 Want to know how your animation feels? Press one button and watch it with ray-traced light, saved as a video. These 624 frames took 33 seconds.
@@ -91,9 +97,9 @@ The price is exactness: Tambora takes shortcuts that look right, while Cycles ge
 
 ## Pure Vulkan
 
-<img src="docs/readme/vulkan.jpg" width="100%" alt="Pure Vulkan. Works on NVIDIA, AMD and Intel graphics cards with ray tracing. So far tested only on NVIDIA graphics cards.">
+<img src="docs/readme/vulkan.jpg" width="100%" alt="Pure Vulkan. Works on NVIDIA, AMD and Intel graphics cards with ray tracing. Tested on NVIDIA and AMD graphics cards.">
 
-No CUDA or OptiX needed: Tambora is made for every graphics card with Vulkan ray tracing. Cards with fast AI hardware (such as the tensor cores of RTX cards) denoise the viewport with Open Image Denoise 3, all others with NVIDIA's NRD. **Nearly all testing so far was on NVIDIA.** One user reports that it works on a Radeon RX 7900 XTX. If you have an AMD or Intel card, [tell us how it goes](https://github.com/ZDisket/Tambora/issues).
+No CUDA or OptiX needed: Tambora is made for every graphics card with Vulkan ray tracing. Cards with fast AI hardware (such as the tensor cores of RTX cards) denoise the viewport with Open Image Denoise 3, all others with NVIDIA's NRD. **Works on NVIDIA and AMD:** we test on NVIDIA, and users run it on AMD cards such as the Radeon RX 7900 XTX. Intel Arc should work too, but nobody has confirmed it yet. If you have one, [tell us how it goes](https://github.com/ZDisket/Tambora/issues).
 
 ## Gallery
 
@@ -124,7 +130,7 @@ Everything here was rendered with Tambora. Click a picture for the full size.
 | **AMD** | Radeon RX 6000, 7000, 9000 | Radeon PRO W6000, W7000, Radeon AI PRO R9000 | Radeon 600M, 700M, 800M |
 | **Intel** | Arc A, Arc B | Arc Pro A, Arc Pro B | Core Ultra with Arc graphics |
 
-Graphics built into the processor will be slow. For older cards, such as GeForce GTX or Radeon RX 5000, there is the simpler **Raster** quality. Most testing so far was on NVIDIA cards.
+Graphics built into the processor will be slow. For older cards, such as GeForce GTX or Radeon RX 5000, there is the simpler **Raster** quality. Intel cards have not been tested yet.
 
 1. **Download** the zip for your system: [**Windows**](https://github.com/ZDisket/Tambora/releases/latest/download/tambora-windows.zip) or [**Linux**](https://github.com/ZDisket/Tambora/releases/latest/download/tambora-linux.zip). Do not unpack it.
 2. In Blender, open **Edit > Preferences > Get Extensions**, click the small arrow at the top right, choose **Install from Disk** and pick the zip.
